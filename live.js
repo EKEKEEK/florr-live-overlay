@@ -6,20 +6,46 @@
   if (window.__FLL && window.__FLL.stop) window.__FLL.stop(); else if (window.__FLL) return;
   let stopped = false; window.__FLL = {stop(){ stopped = true; cv.remove(); hud.remove(); if (engine) engine.remove(); }};
 
-  // ---- Memory layout for game build cf6185d2 (found by reading the client; changes every game update) ----
+  // ---- Memory layout for game build cf6185d2 (found by reading the client) ----
+  // Where the tables live changes with every game update; findLayout() below looks for them again by their contents.
   const BUILD = 'cf6185d2dc13ee53eb001bc77cf608c2106c6e61';
-  const L = {worldPointer:6373888, table:1504, segments:64, slots:512, stride:408, handle:28,
-    basic:64, position:68, // mob component: +12 bit0 = summoned, +13 type, +14 rarity
-     petal:72, player:76, size:80, health:84, mob:100,
+  const KNOWN = {worldPointer:6373888, table:1504, segments:64, slots:512, stride:408, handle:28,
+    basic:64, position:68, petal:72, player:76, size:80, health:84, mob:100,
+    // mob component: +12 bit0 = summoned (owner at entity +148, like petals), +13 type, +14 rarity. petal component: +12 type, +13 rarity.
     controllerCount:876, controllers:884, controlledRecord:96, owner:148,
-    metadata:5280080, metadataStride:1384, rarityTable:4473148, petalMetadata:5769008, petalStride:40,
+    metadata:5280080, metadataStride:1384, mobCount:85, rarityTable:4473148, petalMetadata:5769008, petalStride:40, petalCount:120,
     loadoutCount:4703220, loadoutSlots:4703340,
-    // Talents: owned-talent bitset (bit = talent id), 'talents received' flag, player level, talent table (stride 56, name ptr at +0, TP cost at +16).
+    // Talents: owned-talent bitset (bit = talent id), 'talents received' flag, player level, talent table (stride 56, name ptr at +0, id at +4, TP cost at +16).
     talentBits:5138872, talentLoaded:5145992, level:5145836, talentMeta:5700160, talentStride:56, talentCount:112};
+  let L = KNOWN, adapted = false;
+
+  // ---- Language: follows the game's language setting ----
+  const LANG = (() => { let s = ''; try { s = localStorage.getItem('florrio_lang') || ''; } catch (e) {} s = (s || navigator.language || 'en').slice(0, 2).toLowerCase();
+    return ['zh', 'es', 'ru'].includes(s) ? s : 'en'; })();
+  const LI = {zh: 0, es: 1, ru: 2}[LANG];
+  const TX = {
+    calc:['calc','计算','calc','расч.'], you:['You','你','Tú','Вы'], rank:['#{0} of {1}','第 {0}/{1}','#{0} de {1}','#{0} из {1}'],
+    lootable:['✓ Lootable','✓ 可掉落','✓ Botín asegurado','✓ Лут ваш'], freeloot:['✓ Lootable (freeloot)','✓ 可掉落（全员）','✓ Botín (para todos)','✓ Лут ваш (для всех)'],
+    lootIn:['Loot in {0}','{0} 后可掉落','Botín en {0}','Лут через {0}'], notTop:['Not top {0}','未进前 {0}','Fuera del top {0}','Не в топ-{0}'],
+    tooFar:['Too far to loot','太远，无法掉落','Demasiado lejos','Слишком далеко'], others:['Others','其他','Otros','Другие'],
+    killed:['Killed','已击杀','Muerto','Убит'], killedIn:['Killed in {0}','{0} 击杀','Muerto en {0}','Убит за {0}'],
+    diesIn:['Dies in {0}','{0} 后死亡','Muere en {0}','Умрёт через {0}'], estimate:['estimate','估计','estimado','оценка'],
+    vs:['vs {0}','对 {0}','vs {0}','цель: {0}'], lvl:['Lvl {0}','{0} 级','Nv. {0}','Ур. {0}'],
+    lastKill:['Last kill','上次击杀','Última muerte','Последнее убийство'], ofCalc:['{0} of calc','计算值的 {0}','{0} del cálculo','{0} от расчёта'],
+    noGame:['not in a game','未在游戏中','no estás en partida','не в игре'], loading:['calculator loading','计算器加载中','cargando calculadora','калькулятор загружается'],
+    noLoadout:['loadout not readable','无法读取装备','no se pudo leer el equipo','не удалось прочитать лепестки'],
+    calcErr:['calculator error','计算器出错','error de la calculadora','ошибка калькулятора'], waiting:['waiting for the game…','等待游戏…','esperando al juego…','ожидание игры…'],
+    adapting:['adapting to the game update…','正在适配游戏更新…','adaptándose a la actualización…','подстраиваемся под обновление…'],
+    needsUpdate:['game updated: needs a new version','游戏已更新：需要新版本','el juego cambió: hace falta una versión nueva','игра обновилась: нужна новая версия'],
+    error:['error: {0}','错误：{0}','error: {0}','ошибка: {0}'], mob:['Mob','生物','Mob','Моб']};
+  const tr = (k, ...a) => (TX[k][LI === undefined ? 0 : LI + 1] || TX[k][0]).replace(/\{(\d)\}/g, (_, i) => a[i]);
+  const NAMES = window.__FLL_NAMES || {};
+  const mobName = n => (LI !== undefined && NAMES.mob && NAMES.mob[n] && NAMES.mob[n][LI]) || n;
   // The game's talent names (prefix + tier number) mapped to the calculator's talent keys. Others (crafting, salvaging, rigid_body) don't affect DPS.
   const TA = {inventory:'load', health:'hp', luck:'luck', medic:'med', summoner:'sum', reload:'rl', body_damage:'se', petal_rotation:'rot', reach:'reach',
     second_chance:'sc', magnetism:'mag', body_toxicity:'tox', poison:'pois', concentrated_poison:'cp', duplicator:'dup', antennae:'ant', petal_health:'ph'};
   const RAR = ['Common','Unusual','Rare','Epic','Legendary','Mythic','Ultra','Super','Eternal','Unique'];
+  const rarName = r => (LI !== undefined && NAMES.rar && NAMES.rar[LANG] && NAMES.rar[LANG][r]) || RAR[r];
   const HP = window.__FLL_HP || {};
   const norm = s => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
   const HPN = Object.fromEntries(Object.entries(HP).map(([k, v]) => [norm(k), {name:k, hp:v}]));
@@ -39,6 +65,64 @@
   // You must be within ~2000 units when it dies; your contribution resets if you respawn or go 60s without hitting it.
   const lootPct = r => r >= 7 ? 1 : 15, topN = r => r >= 7 ? 25 : 4, LOOT_RANGE = 2000, RESET_MS = 60000;
 
+  // ---- Auto-finder: after a game update the tables move, so look for them again by what they contain ----
+  // Only where things live is searched for; the entity and component layouts are assumed unchanged. Read-only, like everything else.
+  const Find = {
+    view(buf){ const n = buf.byteLength, u8 = new Uint8Array(buf), u32 = new Uint32Array(buf), LIM = Math.min(n, 16 << 20);
+      const at = a => a >= 0 && a + 4 <= n && !(a & 3) ? u32[a >>> 2] : 0;
+      const str = p => { if (!p || p + 48 > n) return null; let s = ''; for (let i = 0; i < 48; i++){ const c = u8[p + i]; if (!c) return s; if (c < 32 || c > 126) return null; s += String.fromCharCode(c); } return null; };
+      const id = p => { const s = str(p); return s && /^[a-z][a-z0-9_]*$/.test(s) ? s : null; };
+      return {n, u8, u32, LIM, at, str, id}; },
+    // name tables: rarity names, petal table (none, basic, light…), talent table (id at +4), mob table (type in byte +4, 1 = rock)
+    tables(buf){
+      const {u8, u32, LIM, at, str, id} = this.view(buf), words = ['common', 'none', 'rock'];
+      const hits = Object.fromEntries(words.map(w => [w, new Set()])), ptr = Object.fromEntries(words.map(w => [w, []]));
+      for (let i = 1; i < LIM - 8; i++){ if (u8[i - 1] !== 0) continue; const c = u8[i]; if (c !== 99 && c !== 110 && c !== 114) continue;
+        for (const w of words) if (w.charCodeAt(0) === c){ let j = 1; for (; j < w.length; j++) if (u8[i + j] !== w.charCodeAt(j)) break; if (j === w.length && u8[i + j] === 0) hits[w].add(i); } }
+      for (let a = 1; a < LIM >>> 2; a++){ const v = u32[a]; if (v < 1024 || v >= LIM) continue; for (const w of words) if (hits[w].has(v)) ptr[w].push(a * 4); }
+      const o = {}, RN = ['common', 'unusual', 'rare', 'epic', 'legendary', 'mythic', 'ultra', 'super'];
+      o.rarityTable = ptr.common.find(a => RN.every((r, i) => str(at(a + i * 4)) === r));
+      for (const a of ptr.none) for (let S = 8; S <= 512 && !o.petalMetadata; S += 4) if (str(at(a + S)) === 'basic' && str(at(a + 2 * S)) === 'light'){ o.petalMetadata = a; o.petalStride = S; }
+      for (const a of ptr.none){ if (o.talentMeta || at(a + 4) !== 0) continue;
+        for (let S = 8; S <= 512 && !o.talentMeta; S += 4){ let ok = true; for (let i = 1; i <= 8 && ok; i++) ok = at(a + i * S + 4) === i && !!id(at(a + i * S)); if (ok){ o.talentMeta = a; o.talentStride = S; } } }
+      for (const a of ptr.rock){ if (o.metadata || u8[a + 4] !== 1) continue;
+        for (let S = 8; S <= 4096 && !o.metadata; S += 4){ let ok = true; for (let t = 2; t <= 8 && ok; t++) ok = u8[a + (t - 1) * S + 4] === t && !!id(at(a + (t - 1) * S)); if (ok){ o.metadata = a - S; o.metadataStride = S; } } }
+      const count = (b, S, f) => { let i = 1; while (i < 4096 && f(b + i * S, i)) i++; return i; };
+      if (o.petalMetadata) o.petalCount = count(o.petalMetadata, o.petalStride, p => !!id(at(p)));
+      if (o.talentMeta) o.talentCount = count(o.talentMeta, o.talentStride, (p, i) => at(p + 4) === i && !!id(at(p)));
+      if (o.metadata) o.mobCount = count(o.metadata, o.metadataStride, (p, i) => u8[p + 4] === (i & 255) && !!id(at(p)));
+      return o; },
+    // world: the lowest static pointer to an object whose entity table holds live entities pointing back at it
+    world(buf){
+      const {n, u32, LIM} = this.view(buf);
+      for (let a = 256; a < LIM >>> 2; a++){ const w = u32[a]; if (w < 65536 || (w & 3) || w > n - L.table - 256) continue;
+        const base = u32[(w + L.table) >>> 2]; if (base < 65536 || (base & 3) || base > n - L.slots * L.stride) continue;
+        for (let k = 0; k < L.slots; k++){ const e = base + k * L.stride, h = u32[(e + L.handle) >>> 2]; if (u32[e >>> 2] === w && h >= 32768 && (h & 32767) === k) return a * 4; } }
+      return 0; },
+    // loadout: a count (1-10), then 120 bytes later that many (petal, rarity) byte pairs including every kind of petal you have out
+    loadout(buf, kinds){
+      const {u8, u32, LIM} = this.view(buf); if (!kinds || !kinds.length) return 0;
+      const need = [...new Set(kinds)], cand = [];
+      for (let a = 1; a < (LIM >>> 2) - 64; a++){ const c = u32[a]; if (c < 1 || c > 10) continue; const s = a * 4 + 120, have = {}; let ok = true;
+        for (let i = 0; i < c && ok; i++){ const t = u8[s + i * 2], r = u8[s + i * 2 + 1]; if (t >= L.petalCount || r > 9) ok = false; else if (t) have[t + '/' + r] = (have[t + '/' + r] || 0) + 1; }
+        if (ok) for (const k of need) if (!have[k]){ ok = false; break; }
+        if (ok) cand.push(a * 4); }
+      return cand.length === 1 ? cand[0] : 0; },
+    // talents: a 'received' flag (1), the level 156 bytes before it and the owned-talent bits 7120 bytes before it. Owned tiers of a talent are
+    // consecutive, cost no more than the level's points and leave at most a tenth of them unspent; of those, the one with the most points spent is yours
+    // (stray matches own one or two cheap talents). Talents aren't found for someone keeping lots of points unspent; the calculator then uses none.
+    talents(buf){
+      const {u8, u32, LIM, at, str} = this.view(buf); if (!L.talentMeta) return 0;
+      const names = [], cost = []; for (let i = 0; i < L.talentCount; i++){ names.push(str(at(L.talentMeta + i * L.talentStride)) || ''); cost.push(at(L.talentMeta + i * L.talentStride + 16)); }
+      const tp = l => l + 9 * Math.floor(l / 10) + Math.floor((l + 5) / 10) - 1; let best = 0, most = 0, tie = false;
+      for (let a = 7200; a < LIM; a += 4){ if (u32[a >>> 2] !== 1) continue; const lvl = u32[(a - 156) >>> 2]; if (lvl < 1 || lvl > 1000) continue;
+        const b = a - 7120; if (u8[b] & 1 || u8[b + 14] || u8[b + 15]) continue; let spent = 0, ok = true; const fam = {};
+        for (let i = 1; i < 112 && ok; i++) if ((u8[b + (i >> 3)] >> (i & 7)) & 1){ if (i >= L.talentCount) ok = false; else { spent += cost[i]; const m = /^(.*?)(\d+)$/.exec(names[i]); if (m) (fam[m[1]] = fam[m[1]] || []).push(+m[2]); } }
+        if (!ok || !spent || spent > tp(lvl) || tp(lvl) - spent > Math.max(5, tp(lvl) / 10) || !Object.values(fam).every(v => Math.max(...v) - Math.min(...v) === v.length - 1)) continue;
+        if (spent > most){ best = a; most = spent; tie = false; } else if (spent === most && u32[(best - 156) >>> 2] !== lvl) tie = true; }
+      return tie ? 0 : best; }
+  };
+
   // ---- Reader: read-only views over WebAssembly memory ----
   class Reader {
     constructor(mem){ this.mem = mem; this.refresh(); }
@@ -47,7 +131,9 @@
     w(p){ return this.ok(p) ? this.u[p >>> 2] : 0; }
     str(p, lim=48){ if (!p || p + lim > this.n) return null; let s = '';
       for (let i = 0; i < lim; i++){ const c = this.d.getUint8(p + i); if (!c) return s || null; if (c < 32 || c > 126) return null; s += String.fromCharCode(c); } return null; }
-    valid(){ return this.str(383365,16) === 'common' && this.str(395988,16) === 'none' && this.w(L.rarityTable) === 383365; }
+    // the name tables are where the layout says they are
+    tablesOk(){ return this.str(this.w(L.rarityTable)) === 'common' && this.str(this.w(L.petalMetadata)) === 'none' && this.str(this.w(L.petalMetadata + L.petalStride)) === 'basic' &&
+      this.d.getUint8(L.metadata + L.metadataStride + 4) === 1 && this.str(this.w(L.metadata + L.metadataStride)) === 'rock'; }
     comp(e, off, size){ const p = this.w(e + off); return p && this.ok(p, size) && this.w(p) === e ? p : 0; }
     pos(p){ if (!p || this.d.getUint8(p + 352) !== 1) return null;
       const x = this.d.getFloat64(p + 360, true), y = this.d.getFloat64(p + 368, true);
@@ -56,11 +142,12 @@
     // Your equipped petals (top row): {type, rarity} byte pairs; names come from the client's petal table.
     loadout(){
       if (this.mem.buffer !== this.buf) this.refresh();
-      const n = this.w(L.loadoutCount); if (n < 1 || n > 10 || this.w(L.petalMetadata) !== 395988) return null;
+      if (!L.loadoutCount) return null;
+      const n = this.w(L.loadoutCount); if (n < 1 || n > 10) return null;
       const out = [];
       for (let i = 0; i < n; i++){
         const id = this.d.getUint8(L.loadoutSlots + i * 2), r = this.d.getUint8(L.loadoutSlots + i * 2 + 1);
-        if (!id){ out.push(null); continue; } if (id > 119 || r > 9) return null;
+        if (!id){ out.push(null); continue; } if (id >= L.petalCount || r > 9) return null;
         const name = this.str(this.w(L.petalMetadata + id * L.petalStride)); if (!name) return null;
         out.push([name, r]);
       }
@@ -69,7 +156,7 @@
     // Your level and talents, read from the game. Returns null until the game has received them.
     talents(){
       if (this.mem.buffer !== this.buf) this.refresh();
-      if (this.d.getUint8(L.talentLoaded) !== 1 || this.str(this.w(L.talentMeta)) !== 'none') return null;
+      if (!L.talentLoaded || this.d.getUint8(L.talentLoaded) !== 1 || this.str(this.w(L.talentMeta)) !== 'none') return null;
       const lvl = this.w(L.level); if (lvl < 1 || lvl > 1000) return null;
       const tal = {}, owned = [];
       for (let i = 1; i < L.talentCount; i++){
@@ -84,7 +171,7 @@
       const world = this.w(L.worldPointer); if (!world || !this.ok(world, L.table + L.segments * 4)) return null;
       let me = 0; const cc = this.w(world + L.controllerCount);
       if (cc > 0 && cc <= 32){ const list = this.w(world + L.controllers), c = list && this.w(list); if (c && this.ok(c, 108)) me = this.w(c + L.controlledRecord); }
-      const mobs = [], petals = [], players = []; let player = null;
+      const mobs = [], petals = [], players = [], summons = []; let player = null;
       for (let s = 0; s < L.segments; s++){
         const base = this.w(world + L.table + s * 4); if (!base || !this.ok(base, L.slots * L.stride)) continue;
         for (let k = 0; k < L.slots; k++){
@@ -94,17 +181,21 @@
           const mob = this.comp(e, L.mob, 16), pet = this.comp(e, L.petal, 33), pl = this.comp(e, L.player, 24);
           const at = this.pos(p); if (!at) continue;
           if (pl){ const f = {...at, id, addr: e, me: e === me, r: this.radius(this.comp(e, L.size, 68)) || 25}; players.push(f); if (f.me) player = f; continue; }
-          if (pet){ const o = this.w(e + L.owner); if (o) petals.push({...at, owner: o}); continue; }
+          if (pet){ const o = this.w(e + L.owner); if (o) petals.push({...at, owner: o, kind: this.d.getUint8(pet + 12) + '/' + this.d.getUint8(pet + 13)}); continue; }
           if (mob && h){
-            if (this.d.getUint8(mob + 12) & 1) continue;   // summoned mob (the game's Summon marker): ignored
+            // summoned mob (the game's Summon marker): no label; its hits count for the player who summoned it
+            if (this.d.getUint8(mob + 12) & 1){ summons.push({...at, owner: this.w(e + L.owner), r: this.radius(this.comp(e, L.size, 68)) || 30}); continue; }
             const typeId = this.d.getUint8(mob + 13), rar = this.d.getUint8(mob + 14);
-            let type = null; if (typeId >= 1 && typeId <= 84){ const m = L.metadata + typeId * L.metadataStride; if (this.d.getUint8(m + 4) === typeId) type = this.str(this.w(m)); }
+            let type = null; if (typeId >= 1 && typeId < L.mobCount){ const m = L.metadata + typeId * L.metadataStride; if (this.d.getUint8(m + 4) === typeId) type = this.str(this.w(m)); }
             mobs.push({id, addr: e, type, rar: rar <= 9 ? rar : null, x: at.x, y: at.y,
               r: this.radius(this.comp(e, L.size, 68)) || 30, hp: this.d.getUint8(h + 12) / 255});
           }
         }
       }
-      return {player, players, mobs, petals, me};
+      // a summon's owner is stored like a petal's (the owner's address); keep it only if it is a flower in view
+      const flowers = new Set(players.map(f => f.addr));
+      for (const m of summons) if (!flowers.has(m.owner)) m.owner = 0;
+      return {player, players, mobs, petals, summons, me};
     }
   }
 
@@ -115,7 +206,8 @@
   const WINDOW = 3000, track = new Map(), kills = []; window.__FLL_KILLS = kills;   // kills: for testing
   function markDead(s, t){ if (s.deadAt) return; s.deadAt = t;
     if (s.firstMine && s.maxHp) kills.push({mob: s.info && s.info.name, rar: s.m.rar, fightS: +((t - s.firstMine) / 1000).toFixed(2), share: +s.mine.toFixed(3),
-      players: [...s.by.keys()].filter(o => o !== '?').length, avg: Math.round(s.mine * s.maxHp / Math.max(.25, (t - s.firstMine) / 1000)), calc: calc && Math.round(calc.dps), solo: s.by.size === 1}); }
+      players: [...s.by.keys()].filter(o => o !== '?').length, avg: Math.round(s.mine * s.maxHp / Math.max(.25, (t - s.firstMine) / 1000)), at: t,
+      calc: calc && calc.dps && s.info && calc.reqMob === s.info.name && calc.reqRar === s.m.rar ? Math.round(calc.dps) : null, solo: s.by.size === 1}); }
   function update(snap, t){
     const seen = new Set(), meAddr = snap.me;
     for (const m of snap.mobs){
@@ -129,6 +221,7 @@
       const reach = m.r + 45, touching = new Set();
       for (const p of snap.petals) if (Math.hypot(p.x - m.x, p.y - m.y) <= reach) touching.add(p.owner);
       for (const f of snap.players) if (Math.hypot(f.x - m.x, f.y - m.y) <= m.r + f.r + 10) touching.add(f.addr);
+      for (const u of snap.summons) if (u.owner && Math.hypot(u.x - m.x, u.y - m.y) <= m.r + u.r + 10) touching.add(u.owner);
       if (touching.size){ s.recent = [...touching]; s.recentAt = t; }
       const drop = s.last - m.hp;
       if (drop > 0.0001){
@@ -205,13 +298,15 @@
   const cv = document.createElement('canvas');
   cv.style.cssText = 'position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;z-index:2147483646';
   const hud = document.createElement('div');
-  hud.style.cssText = 'position:fixed;right:14px;bottom:14px;z-index:2147483647;min-width:170px;padding:10px 14px 11px;border-radius:12px;' +
+  hud.style.cssText = 'position:fixed;right:14px;bottom:14px;z-index:2147483647;min-width:170px;max-width:320px;padding:10px 14px 11px;border-radius:12px;' +
     'background:rgba(16,18,24,.78);border:1px solid rgba(255,255,255,.08);box-shadow:0 4px 18px rgba(0,0,0,.35);color:#fff;' +
     'font:12px/1.35 system-ui,-apple-system,"Segoe UI",sans-serif;user-select:none;pointer-events:none';
   hud.innerHTML = '<div style="display:flex;align-items:center;gap:6px;font-size:11px;letter-spacing:.04em;text-transform:uppercase;opacity:.6">' +
     '<span data-fll="dot" style="width:7px;height:7px;border-radius:50%;background:#888"></span>FlorrDpsCal Live</div>' +
     '<div data-fll="big" style="font-size:24px;font-weight:700;margin-top:3px;letter-spacing:-.01em">—</div>' +
-    '<div data-fll="sub" style="opacity:.72"></div>';
+    '<div data-fll="sub" style="opacity:.72"></div>' +
+    '<div data-fll="kill" style="display:none;margin-top:7px;padding-top:6px;border-top:1px solid rgba(255,255,255,.1)">' +
+    '<div data-fll="kt" style="font-size:11px;opacity:.6"></div><div data-fll="kv" style="font-weight:600"></div></div>';
   const $ = n => hud.querySelector('[data-fll=' + n + ']');
   function setHud(dot, big, sub){ $('dot').style.background = dot; $('big').textContent = big; $('sub').textContent = sub; }
   const ctx = cv.getContext('2d');
@@ -219,17 +314,20 @@
   const ft = s => !isFinite(s) ? '—' : s < 60 ? s.toFixed(1) + 's' : Math.floor(s / 60) + 'm ' + Math.round(s % 60) + 's';
   const RC = ['#7eef6d','#ffe65d','#7d82ff','#b067ff','#ff5a5a','#1fdbde','#ff2b75','#2bffa3','#c9a4ff','#ffffff'];
   const FONT = (w, px) => w + ' ' + px + 'px system-ui,-apple-system,"Segoe UI",sans-serif';
-  // A label card: rows of [text, color, size, weight], centred under the mob.
-  function card(x, y, rows){
-    const pad = 10, gap = 3;
-    let w = 0, h = pad * 2 - gap;
-    for (const r of rows){ ctx.font = FONT(r[3] || 500, r[2] || 12); w = Math.max(w, ctx.measureText(r[0]).width); h += (r[2] || 12) + 4 + gap; }
-    w += pad * 2;
+  const PAD = 10, GAP = 3;
+  // A label card: rows of [text, color, size, weight]. measure() gives its size, card() draws it centred on x.
+  function measure(rows){ let w = 0, h = PAD * 2 - GAP;
+    for (const r of rows){ ctx.font = FONT(r[3] || 500, r[2] || 12); w = Math.max(w, ctx.measureText(r[0]).width); h += (r[2] || 12) + 4 + GAP; }
+    return {w: w + PAD * 2, h}; }
+  function card(x, y, rows, w, h){
     ctx.fillStyle = 'rgba(16,18,24,.78)'; ctx.strokeStyle = 'rgba(255,255,255,.08)'; ctx.lineWidth = 1;
     ctx.beginPath(); ctx.roundRect(x - w / 2, y, w, h, 10); ctx.fill(); ctx.stroke();
-    let yy = y + pad; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
-    for (const r of rows){ ctx.font = FONT(r[3] || 500, r[2] || 12); ctx.fillStyle = r[1] || '#fff'; ctx.fillText(r[0], x, yy); yy += (r[2] || 12) + 4 + gap; }
+    let yy = y + PAD; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+    for (const r of rows){ ctx.font = FONT(r[3] || 500, r[2] || 12); ctx.fillStyle = r[1] || '#fff'; ctx.fillText(r[0], x, yy); yy += (r[2] || 12) + 4 + GAP; }
   }
+  // 'Mythic Soldier Ant', '神话兵蚁'; Spanish and Russian put the rarity in brackets so it needn't agree with the name's gender
+  const mobLabel = (rar, info, type) => { const n = info ? mobName(info.name) : type || tr('mob'); if (rar === null || rar === undefined) return n;
+    return LANG === 'zh' ? rarName(rar) + n : LANG === 'en' ? rarName(rar) + ' ' + n : n + ' (' + rarName(rar) + ')'; };
   function draw(snap, t){
     const W = innerWidth, H = innerHeight, dpr = devicePixelRatio || 1;
     if (cv.width !== W * dpr || cv.height !== H * dpr){ cv.width = W * dpr; cv.height = H * dpr; }
@@ -238,66 +336,107 @@
     // Camera: your flower sits at the centre of the screen (scale checked against the game on 11 Dec 2026).
     const k = Math.max(W / 1920, H / 1080);
     const pct = v => (v * 100).toFixed(v < .1 ? 1 : 0) + '%';
+    const cards = [];
     for (const s of track.values()){
       if (!s.lastHit || t - s.lastHit > 6000 || (t - s.t > 300 && !s.deadAt) || (s.deadAt && t - s.deadAt > 2000)) continue;
       const m = s.m, st = stats(s, t, snap), x = W / 2 + (m.x - snap.player.x) * k, y = H / 2 + (m.y - snap.player.y) * k + m.r * k + 10;
       if (x < -150 || x > W + 150 || y < -150 || y > H + 150) continue;
       const live = s.deadAt ? st.avg : st.dps;
       const calcOk = calc && calc.dps && s.info && calc.reqMob === s.info.name && calc.reqRar === m.rar;
-      const rows = [[(m.rar !== null ? RAR[m.rar] + ' ' : '') + (s.info ? s.info.name : m.type || 'Mob'), m.rar !== null ? RC[m.rar] : '#ccc', 12, 600],
+      const rows = [[mobLabel(m.rar, s.info, m.type), m.rar !== null ? RC[m.rar] : '#ccc', 12, 600],
         [live !== null ? fmt(live) + ' DPS' : (st.rate * 100).toFixed(1) + '%/s', '#fff', 20, 700]];
-      if (calcOk) rows.push(['calc ' + fmt(calc.dps) + (live ? ' · ' + Math.round(live / calc.dps * 100) + '%' : ''), '#b9b2ff', 11, 500]);
-      rows.push(['You ' + pct(st.share) + (st.players > 1 ? ' · #' + st.rank + ' of ' + st.players : ''), '#e6e6e6', 12, 500]);
-      if (st.lootable) rows.push([st.freeloot && st.players > 1 ? '✓ Lootable (freeloot)' : '✓ Lootable', '#6ff08c', 12, 600]);
-      else rows.push([!st.enough ? 'Loot in ' + ft(st.toLoot) : !st.inTop ? 'Not top ' + st.n : 'Too far to loot', '#ffc861', 12, 600]);
+      if (calcOk) rows.push([tr('calc') + ' ' + fmt(calc.dps) + (live ? ' · ' + Math.round(live / calc.dps * 100) + '%' : ''), '#b9b2ff', 11, 500]);
+      rows.push([tr('you') + ' ' + pct(st.share) + (st.players > 1 ? ' · ' + tr('rank', st.rank, st.players) : ''), '#e6e6e6', 12, 500]);
+      if (st.lootable) rows.push([tr(st.freeloot && st.players > 1 ? 'freeloot' : 'lootable'), '#6ff08c', 12, 600]);
+      else rows.push([!st.enough ? tr('lootIn', ft(st.toLoot)) : !st.inTop ? tr('notTop', st.n) : tr('tooFar'), '#ffc861', 12, 600]);
       if (st.players > 1){
         const others = st.list.filter(([o]) => o !== snap.me).slice(0, 3).map(([, c]) => pct(c.dmg));
-        if (others.length) rows.push(['Others ' + others.join(' · '), '#9a9a9a', 11, 500]);
+        if (others.length) rows.push([tr('others') + ' ' + others.join(' · '), '#9a9a9a', 11, 500]);
       }
-      rows.push([s.deadAt ? 'Killed' + (st.fightS ? ' in ' + st.fightS.toFixed(1) + 's' : '') : 'Dies in ' + ft(st.kill) + (st.sure ? '' : ' · estimate'), s.deadAt ? '#ff8f8f' : '#9a9a9a', 11, 500]);
-      card(x, y, rows);
+      rows.push([s.deadAt ? (st.fightS ? tr('killedIn', st.fightS.toFixed(1) + 's') : tr('killed')) : tr('diesIn', ft(st.kill)) + (st.sure ? '' : ' · ' + tr('estimate')), s.deadAt ? '#ff8f8f' : '#9a9a9a', 11, 500]);
+      cards.push({x, y, rows, ...measure(rows)});
     }
+    // Mobs close together: push lower cards down until none overlap.
+    cards.sort((a, b) => a.y - b.y);
+    const placed = [];
+    for (const c of cards){
+      for (let moved = true, n = 0; moved && n < 20; n++){ moved = false;
+        for (const p of placed) if (Math.abs(c.x - p.x) < (c.w + p.w) / 2 + 4 && c.y < p.y + p.h + 4 && c.y + c.h > p.y - 4){ c.y = p.y + p.h + 6; moved = true; } }
+      placed.push(c); card(c.x, c.y, c.rows, c.w, c.h);
+    }
+  }
+  // Last kill: your average DPS over the whole fight, and how close it came to the calculated DPS for that mob.
+  function showKill(t){
+    let kl = null; for (let i = kills.length - 1; i >= 0 && !kl; i--) if (kills[i].fightS >= 1 && kills[i].avg) kl = kills[i];
+    const box = $('kill');
+    if (!kl || t - kl.at > 10000 || !kl.avg){ box.style.display = 'none'; return; }
+    box.style.display = '';
+    $('kt').textContent = tr('lastKill') + ' · ' + mobLabel(kl.rar, kl.mob ? {name: kl.mob} : null);
+    $('kv').textContent = fmt(kl.avg) + ' DPS' + (kl.calc ? ' · ' + tr('ofCalc', Math.round(kl.avg / kl.calc * 100) + '%') : '') + ' · ' + kl.fightS.toFixed(1) + 's';
   }
 
   // ---- Main loop ----
-  let reader = null, status = 'waiting for the game…';
-  function connect(){
-    if (window.versionHash && window.versionHash !== BUILD){ status = 'game updated — needs new offsets'; return false; }
+  let reader = null, status = 'waiting', errMsg = '', lastFind = -1e9;
+  const hasAll = () => L.loadoutCount && L.talentLoaded;
+  function connect(t){
     const asm = window.Module && window.Module.asm; if (!asm) return false;
     const mem = Object.values(asm).find(v => v instanceof WebAssembly.Memory); if (!mem) return false;
-    const r = new Reader(mem); if (!r.valid()){ status = 'memory layout not recognised'; return false; }
-    reader = r; return true;
+    const r = new Reader(mem);
+    if (window.versionHash === BUILD && (L = KNOWN, r.tablesOk())){ reader = r; adapted = false; return true; }
+    // The game was updated (or the layout differs): look for the tables again, at most every 2 seconds.
+    if (t - lastFind < 2000) return false; lastFind = t;
+    const o = Find.tables(mem.buffer);
+    if (!o.rarityTable || !o.petalMetadata || !o.metadata){ status = 'needsUpdate'; return false; }
+    L = {...KNOWN, ...o, worldPointer: 0, loadoutCount: 0, loadoutSlots: 0, talentBits: 0, talentLoaded: 0, level: 0};
+    if (!o.talentMeta) L.talentMeta = 0;
+    if (!r.tablesOk()){ status = 'needsUpdate'; return false; }
+    L.worldPointer = Find.world(mem.buffer);
+    if (!L.worldPointer){ status = 'adapting'; return false; }   // not in a game yet: try again
+    reader = r; adapted = true; return true;
+  }
+  // After an update, the loadout needs your petals out and the talents need the game to have sent them: keep looking until both are found.
+  function adaptMore(snap, t){
+    if (!adapted || hasAll() || t - lastFind < 3000) return; lastFind = t;
+    const buf = reader.mem.buffer;
+    if (!L.loadoutCount && snap && snap.player){ const kinds = snap.petals.filter(p => p.owner === snap.me).map(p => p.kind), a = Find.loadout(buf, kinds); if (a) L = {...L, loadoutCount: a, loadoutSlots: a + 120}; }
+    if (!L.talentLoaded && L.talentMeta){ const a = Find.talents(buf); if (a) L = {...L, talentLoaded: a, level: a - 156, talentBits: a - 7120}; }
   }
   function loop(){
     if (stopped) return;
     const t = performance.now(); let snap = null;
     try {
-      if (!reader && !connect()){ setHud(status.startsWith('waiting') ? '#888' : '#ff6b6b', '—', status); return requestAnimationFrame(loop); }
+      if (!reader && !connect(t)){ setHud(status === 'waiting' ? '#888' : status === 'adapting' ? '#6fb6ff' : '#ff6b6b', '—', tr(status, errMsg)); draw(null, t); return requestAnimationFrame(loop); }
       snap = reader.sample(); talents = reader.talents() || talents;
+      adaptMore(snap, t);
       if (snap){ update(snap, t); allRates(t);
         let tgt = null; for (const s of track.values()) if (s.lastHit && (!tgt || s.lastHit > tgt.lastHit)) tgt = s;
         // Dummies never lose health, so they never become the target: when one is close, use its rarity.
         let dum = null; if (!tgt && snap.player) for (const m of snap.mobs) if (m.type === 'dummy' && m.rar !== null){ const d = Math.hypot(m.x - snap.player.x, m.y - snap.player.y); if (d < 1000 && (!dum || d < dum.d)) dum = {d, rar: m.rar}; }
-        const lo = reader.loadout(), mobName = tgt && tgt.info ? tgt.info.name : 'Target Dummy', rar = tgt && tgt.m.rar !== null ? tgt.m.rar : dum ? dum.rar : 7;
-        askEngine(lo, mobName, rar);
-        const RN = r => r !== null && r !== undefined ? RAR[r] + ' ' : '';
-        if (!snap.player) setHud('#888', '—', 'not in a game');
-        else if (!engineReady) setHud('#6fb6ff', '…', 'calculator loading');
-        else if (!lo) setHud('#ffc861', '—', 'loadout not readable');
-        else if (calc && calc.err) setHud('#ff6b6b', '—', 'calculator error');
-        else if (calc) setHud('#6ff08c', fmt(calc.dps) + ' DPS', 'vs ' + RN(calc.reqRar) + (calc.mob || 'Target Dummy') + (talents ? ' · Lvl ' + talents.lvl : '') +
+        const lo = reader.loadout(), mob = tgt && tgt.info ? tgt.info.name : 'Target Dummy', rar = tgt && tgt.m.rar !== null ? tgt.m.rar : dum ? dum.rar : 7;
+        askEngine(lo, mob, rar);
+        if (!snap.player) setHud('#888', '—', tr('noGame'));
+        else if (!engineReady) setHud('#6fb6ff', '…', tr('loading'));
+        else if (!lo) setHud('#ffc861', '—', adapted && !L.loadoutCount ? tr('adapting') : tr('noLoadout'));
+        else if (calc && calc.err) setHud('#ff6b6b', '—', tr('calcErr'));
+        else if (calc) setHud('#6ff08c', fmt(calc.dps) + ' DPS', tr('vs', mobLabel(calc.reqRar, {name: calc.mob || 'Target Dummy'})) + (talents ? ' · ' + tr('lvl', talents.lvl) : '') +
           (calc.unknown && calc.unknown.length ? ' · ? ' + calc.unknown.join(', ') : ''));
-      } else setHud('#888', '—', 'not in a game');
-    } catch (e){ status = 'error: ' + e.message; reader = null; }
+      } else setHud('#888', '—', tr('noGame'));
+      showKill(t);
+    } catch (e){ status = 'error'; errMsg = e.message; reader = null; console.warn('FlorrDpsCal Live:', e); }
     draw(snap, t); requestAnimationFrame(loop);
   }
   const start = () => { document.body.append(cv, hud); startEngine(); requestAnimationFrame(loop); };
   document.body ? start() : addEventListener('DOMContentLoaded', start);
   window.__FLL_DEBUG = () => reader && reader.sample();   // for testing: returns what the overlay sees
+  // for testing: run the address finder on the current game and compare with the known layout
+  window.__FLL_FIND = () => { const mem = Object.values(window.Module.asm).find(v => v instanceof WebAssembly.Memory), buf = mem.buffer, t0 = performance.now();
+    const o = Find.tables(buf), keep = L; L = {...L, ...o}; const s = reader && reader.sample();
+    const res = {...o, worldPointer: Find.world(buf), loadoutCount: Find.loadout(buf, s ? s.petals.filter(p => p.owner === s.me).map(p => p.kind) : []), talentLoaded: Find.talents(buf)};
+    L = keep; res.ms = Math.round(performance.now() - t0); res.matches = Object.fromEntries(Object.keys(res).filter(k => k in KNOWN).map(k => [k, res[k] === KNOWN[k]])); return res; };
   // for testing: the numbers behind each label (read-only summary)
   window.__FLL_STATE = () => { const t = performance.now(), snap = reader && reader.sample();
-    return {build: window.versionHash, status, connected: !!reader, view: [innerWidth, innerHeight, devicePixelRatio],
-      player: snap && snap.player && {x: snap.player.x, y: snap.player.y, r: snap.player.r},
+    return {build: window.versionHash, status, adapted, lang: LANG, connected: !!reader, view: [innerWidth, innerHeight, devicePixelRatio],
+      player: snap && snap.player && {x: snap.player.x, y: snap.player.y, r: snap.player.r}, summons: snap && snap.summons,
       loadout: reader && reader.loadout(), talents, calc: calc && {dps: calc.dps, mob: calc.mob, unknown: calc.unknown, err: calc.err},
       mobs: snap ? [...track.values()].filter(s => s.lastHit && t - s.lastHit < 15000).map(s => { const st = stats(s, t, snap);
         return {type: s.m.type, name: s.info && s.info.name, rar: s.m.rar, x: s.m.x, y: s.m.y, r: s.m.r, hp: s.m.hp, startHp: s.startHp, maxHp: s.maxHp,

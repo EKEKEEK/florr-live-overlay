@@ -1,11 +1,12 @@
 # Privacy policy: FlorrDpsCal Live
 
-Last updated: 11 December 2026
+Last updated: 11 December 2026 (version 0.4)
 
 FlorrDpsCal Live is a browser extension that draws an overlay on florr.io. It does not collect, store, sell or send any personal data.
 
 ## What it does
 - It runs only on pages at https://florr.io/.
+- It reads florr.io's own language setting from the page, to show its text in the same language.
 - It reads the game's memory inside your own browser tab to see mob health, positions, your equipped petals, your level and your talents. It never changes the game, never presses keys or clicks, and never touches network traffic.
 - It calculates DPS with a copy of the FlorrDpsCal calculator that ships inside the extension.
 

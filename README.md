@@ -1,4 +1,4 @@
-# florr-live-overlay (FlorrDpsCal Live v0.3, test build)
+# florr-live-overlay (FlorrDpsCal Live v0.4)
 
 A read-only overlay for florr.io. Under the mob you're fighting it shows:
 - your live DPS (measured from the mob's health bar), and the DPS [FlorrDpsCal](https://ekekeek.github.io/FlorrDpsCal/) calculates for the petals and talents you have equipped
@@ -17,7 +17,10 @@ It only reads the game's memory. It never writes memory, never presses keys or c
 ## Use
 - A small box in the bottom-right corner shows the DPS FlorrDpsCal calculates for the petals you have equipped, against the mob you're fighting (or a nearby Target Dummy). Your level and talents are read from the game automatically.
 - Fight a mob: a card appears under it with your live DPS, the calculated DPS, your share and rank, whether you're lootable, and when it dies.
-- Summoned mobs (from Eggs, Mysterious Stick and the like) are ignored.
+- Your summons (from Eggs and the like) get no labels, but their hits count toward your share and loot status. Other players' summons count for them.
+- When mobs you're hitting are close together, their cards stack instead of overlapping.
+- After a kill, the corner box shows your average DPS over that fight and how close it came to the calculated DPS (fights of 1 s or more).
+- Text follows the game's language setting: English, 中文, Español or Русский.
 - There are no buttons or settings.
 
 ## Tested
@@ -32,5 +35,5 @@ On 11 Dec 2026, against an Ultra Target Dummy, FlorrDpsCal calculated 149,246 DP
 ## Limits
 - Target Dummies heal every tick, so live DPS can't be measured on them; use the game's own DPS readout under the dummy. The "Your build" line still shows the calculated DPS for that dummy's rarity.
 - The game only sends each mob's health as a fraction in 1/255 steps, and doesn't say who dealt the damage. Damage is credited to the flowers whose petals are touching the mob at that moment, split evenly; poison and lightning go to whoever touched it in the last 3 s. It's an estimate when several players fight the same mob.
-- Memory offsets are for game build cf6185d2. When florr updates, the box says "game updated — needs new offsets" and does nothing until updated.
+- After a florr update the overlay looks for the game's tables in memory again by what they contain (the box says "adapting to the game update…" for a few seconds; it needs you in a game with petals out). If florr changes how game objects are laid out, that search fails and the box says the game needs a new version. Talents aren't found this way for a player with more than a tenth of their talent points unspent; the calculator then counts no talents.
 - Unofficial; not made by or affiliated with M28. Using client-side tools is at your own risk.
