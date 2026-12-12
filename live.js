@@ -194,69 +194,66 @@
   function askEngine(slots, mob, rar){
     if (!engineReady || !slots) return;
     if (pending && performance.now() - sentAt > 3000) pending = false;   // engine didn't answer: ask again
-    const key = JSON.stringify([slots, mob, rar, cfg.code || '', talents]); if (key === calcKey || pending) return;
+    const key = JSON.stringify([slots, mob, rar, talents]); if (key === calcKey || pending) return;
     calcKey = key; pending = true; sentAt = performance.now(); reqId++; reqMeta = {reqMob: mob, reqRar: rar};
-    engine.contentWindow.postMessage({fll: 1, id: reqId, slots, mob, rar, code: cfg.code || '', ...(talents ? {lvl: talents.lvl, tal: talents.tal} : {})}, '*');
+    engine.contentWindow.postMessage({fll: 1, id: reqId, slots, mob, rar, ...(talents ? {lvl: talents.lvl, tal: talents.tal} : {})}, '*');
   }
 
   // ---- Overlay ----
   const cv = document.createElement('canvas');
   cv.style.cssText = 'position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;z-index:2147483646';
   const hud = document.createElement('div');
-  hud.style.cssText = 'position:fixed;left:10px;bottom:10px;z-index:2147483647;font:12px/1.4 system-ui,sans-serif;color:#fff;background:rgba(0,0,0,.55);padding:6px 9px;border-radius:8px;user-select:none';
-  const cfg = (() => { try { return JSON.parse(localStorage.getItem('fll-cfg')) || {}; } catch { return {}; } })();
-  cfg.scale = cfg.scale || 1; cfg.on = cfg.on !== false;
-  const save = () => { try { localStorage.setItem('fll-cfg', JSON.stringify(cfg)); } catch {} };
-  hud.innerHTML = '<b>FlorrDpsCal Live</b> <span data-fll="s"></span><div style="margin-top:4px;display:flex;gap:4px">' +
-    ['on','−','+','build'].map(b => `<button data-b="${b}" style="font:inherit;padding:0 7px;border-radius:5px;border:0;cursor:pointer">${b === 'on' ? 'hide' : b === 'build' ? 'talents' : b}</button>`).join('') +
-    '</div><div data-fll="c" style="margin-top:4px;opacity:.9"></div>';
-  hud.addEventListener('click', e => { const b = e.target.dataset && e.target.dataset.b; if (!b) return;
-    if (b === 'build'){
-      const v = prompt('Paste your FlorrDpsCal share link (it carries your talents and level). Leave empty to clear.', cfg.code || '');
-      if (v !== null){ cfg.code = v.trim(); calcKey = ''; } save(); return; }
-    if (b === 'on'){ cfg.on = !cfg.on; e.target.textContent = cfg.on ? 'hide' : 'show'; }
-    else cfg.scale = Math.max(.3, Math.min(3, cfg.scale * (b === '+' ? 1.1 : 1 / 1.1)));
-    save(); });
+  hud.style.cssText = 'position:fixed;right:14px;bottom:14px;z-index:2147483647;min-width:170px;padding:10px 14px 11px;border-radius:12px;' +
+    'background:rgba(16,18,24,.78);border:1px solid rgba(255,255,255,.08);box-shadow:0 4px 18px rgba(0,0,0,.35);color:#fff;' +
+    'font:12px/1.35 system-ui,-apple-system,"Segoe UI",sans-serif;user-select:none;pointer-events:none';
+  hud.innerHTML = '<div style="display:flex;align-items:center;gap:6px;font-size:11px;letter-spacing:.04em;text-transform:uppercase;opacity:.6">' +
+    '<span data-fll="dot" style="width:7px;height:7px;border-radius:50%;background:#888"></span>FlorrDpsCal Live</div>' +
+    '<div data-fll="big" style="font-size:24px;font-weight:700;margin-top:3px;letter-spacing:-.01em">—</div>' +
+    '<div data-fll="sub" style="opacity:.72"></div>';
+  const $ = n => hud.querySelector('[data-fll=' + n + ']');
+  function setHud(dot, big, sub){ $('dot').style.background = dot; $('big').textContent = big; $('sub').textContent = sub; }
   const ctx = cv.getContext('2d');
   const fmt = n => n >= 1e9 ? (n / 1e9).toFixed(2) + 'b' : n >= 1e6 ? (n / 1e6).toFixed(2) + 'm' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : Math.round(n) + '';
   const ft = s => !isFinite(s) ? '—' : s < 60 ? s.toFixed(1) + 's' : Math.floor(s / 60) + 'm ' + Math.round(s % 60) + 's';
-  function pill(x, y, lines){
-    ctx.font = '600 13px system-ui,sans-serif';
-    const w = Math.max(...lines.map(l => ctx.measureText(l[0]).width)) + 16, h = lines.length * 17 + 8;
-    ctx.fillStyle = 'rgba(0,0,0,.6)'; ctx.beginPath(); ctx.roundRect(x - w / 2, y, w, h, 7); ctx.fill();
-    lines.forEach((l, i) => { ctx.fillStyle = l[1] || '#fff'; ctx.textAlign = 'center'; ctx.fillText(l[0], x, y + 17 + i * 17); });
+  const RC = ['#7eef6d','#ffe65d','#7d82ff','#b067ff','#ff5a5a','#1fdbde','#ff2b75','#2bffa3','#c9a4ff','#ffffff'];
+  const FONT = (w, px) => w + ' ' + px + 'px system-ui,-apple-system,"Segoe UI",sans-serif';
+  // A label card: rows of [text, color, size, weight], centred under the mob.
+  function card(x, y, rows){
+    const pad = 10, gap = 3;
+    let w = 0, h = pad * 2 - gap;
+    for (const r of rows){ ctx.font = FONT(r[3] || 500, r[2] || 12); w = Math.max(w, ctx.measureText(r[0]).width); h += (r[2] || 12) + 4 + gap; }
+    w += pad * 2;
+    ctx.fillStyle = 'rgba(16,18,24,.78)'; ctx.strokeStyle = 'rgba(255,255,255,.08)'; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.roundRect(x - w / 2, y, w, h, 10); ctx.fill(); ctx.stroke();
+    let yy = y + pad; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+    for (const r of rows){ ctx.font = FONT(r[3] || 500, r[2] || 12); ctx.fillStyle = r[1] || '#fff'; ctx.fillText(r[0], x, yy); yy += (r[2] || 12) + 4 + gap; }
   }
   function draw(snap, t){
     const W = innerWidth, H = innerHeight, dpr = devicePixelRatio || 1;
     if (cv.width !== W * dpr || cv.height !== H * dpr){ cv.width = W * dpr; cv.height = H * dpr; }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H);
-    if (!cfg.on || !snap || !snap.player) return;
-    // Camera: your flower sits at the centre of the screen. Scale is an estimate you can tune with −/+.
-    const k = Math.max(W / 1920, H / 1080) * cfg.scale;
+    if (!snap || !snap.player) return;
+    // Camera: your flower sits at the centre of the screen (scale checked against the game on 11 Dec 2026).
+    const k = Math.max(W / 1920, H / 1080);
+    const pct = v => (v * 100).toFixed(v < .1 ? 1 : 0) + '%';
     for (const s of track.values()){
       if (!s.lastHit || t - s.lastHit > 6000 || (t - s.t > 300 && !s.deadAt) || (s.deadAt && t - s.deadAt > 2000)) continue;
-      const m = s.m, st = stats(s, t, snap), x = W / 2 + (m.x - snap.player.x) * k, y = H / 2 + (m.y - snap.player.y) * k + m.r * k + 8;
-      if (x < -100 || x > W + 100 || y < -100 || y > H + 100) continue;
-      const name = (s.info ? s.info.name : m.type || 'Mob') + (m.rar !== null ? ' · ' + RAR[m.rar] : '');
-      const pct = v => (v * 100).toFixed(v < .1 ? 1 : 0) + '%';
-      const lines = [[name, '#ddd'],
-        s.deadAt && st.avg !== null ? ['Your DPS ' + fmt(st.avg) + ' (avg over ' + st.fightS.toFixed(1) + 's)'] :
-        [st.dps !== null ? 'Your DPS ' + fmt(st.dps) : 'Your DPS ' + (st.rate * 100).toFixed(1) + '%/s'],
-        ...(calc && calc.dps && s.info && calc.reqMob === s.info.name && calc.reqRar === m.rar ? [['Calculated ' + fmt(calc.dps) + ((s.deadAt ? st.avg : st.dps) ? ' · live ' + Math.round((s.deadAt ? st.avg : st.dps) / calc.dps * 100) + '%' : ''), '#c9b8ff']] : []),
-        ['You dealt ' + pct(st.share) + (st.rank ? ' · #' + st.rank + ' of ' + st.players : '')]];
-      if (st.lootable) lines.push(['✓ Lootable', '#7dff9a']);
-      else {
-        const why = !st.enough ? 'Loot in ' + ft(st.toLoot) + ' (need ' + pct(st.lp) + ')' :
-          !st.inTop ? 'Not top ' + st.n + ' yet' : 'Too far: ' + Math.round(st.dist) + ' / ' + LOOT_RANGE;
-        lines.push([why, '#ffd27a']);
-      }
-      lines.push(s.deadAt ? ['Killed', '#ff9a9a'] : ['Dies in ' + ft(st.kill)]);
+      const m = s.m, st = stats(s, t, snap), x = W / 2 + (m.x - snap.player.x) * k, y = H / 2 + (m.y - snap.player.y) * k + m.r * k + 10;
+      if (x < -150 || x > W + 150 || y < -150 || y > H + 150) continue;
+      const live = s.deadAt ? st.avg : st.dps;
+      const calcOk = calc && calc.dps && s.info && calc.reqMob === s.info.name && calc.reqRar === m.rar;
+      const rows = [[(m.rar !== null ? RAR[m.rar] + ' ' : '') + (s.info ? s.info.name : m.type || 'Mob'), m.rar !== null ? RC[m.rar] : '#ccc', 12, 600],
+        [live !== null ? fmt(live) + ' DPS' : (st.rate * 100).toFixed(1) + '%/s', '#fff', 20, 700]];
+      if (calcOk) rows.push(['calc ' + fmt(calc.dps) + (live ? ' · ' + Math.round(live / calc.dps * 100) + '%' : ''), '#b9b2ff', 11, 500]);
+      rows.push(['You ' + pct(st.share) + (st.players > 1 ? ' · #' + st.rank + ' of ' + st.players : ''), '#e6e6e6', 12, 500]);
+      if (st.lootable) rows.push([st.freeloot && st.players > 1 ? '✓ Lootable (freeloot)' : '✓ Lootable', '#6ff08c', 12, 600]);
+      else rows.push([!st.enough ? 'Loot in ' + ft(st.toLoot) : !st.inTop ? 'Not top ' + st.n : 'Too far to loot', '#ffc861', 12, 600]);
       if (st.players > 1){
-        for (const [o, c] of st.list.slice(0, Math.min(5, st.n))){ lines.push([(o === snap.me ? 'You' : 'Player') + ' ' + pct(c.dmg), o === snap.me ? '#9fd8ff' : '#bbb']); }
-        if (st.freeloot) lines.push(['Freeloot: ≤25 flowers', '#7dff9a']);
+        const others = st.list.filter(([o]) => o !== snap.me).slice(0, 3).map(([, c]) => pct(c.dmg));
+        if (others.length) rows.push(['Others ' + others.join(' · '), '#9a9a9a', 11, 500]);
       }
-      if (!st.sure) lines.push(['started below full health: estimate', '#aaa']);
-      pill(x, y, lines);
+      rows.push([s.deadAt ? 'Killed' + (st.fightS ? ' in ' + st.fightS.toFixed(1) + 's' : '') : 'Dies in ' + ft(st.kill) + (st.sure ? '' : ' · estimate'), s.deadAt ? '#ff8f8f' : '#9a9a9a', 11, 500]);
+      card(x, y, rows);
     }
   }
 
@@ -273,7 +270,7 @@
     if (stopped) return;
     const t = performance.now(); let snap = null;
     try {
-      if (!reader && !connect()){ hud.querySelector('[data-fll=s]').textContent = status; return requestAnimationFrame(loop); }
+      if (!reader && !connect()){ setHud(status.startsWith('waiting') ? '#888' : '#ff6b6b', '—', status); return requestAnimationFrame(loop); }
       snap = reader.sample(); talents = reader.talents() || talents;
       if (snap){ update(snap, t); allRates(t);
         let tgt = null; for (const s of track.values()) if (s.lastHit && (!tgt || s.lastHit > tgt.lastHit)) tgt = s;
@@ -281,12 +278,14 @@
         let dum = null; if (!tgt && snap.player) for (const m of snap.mobs) if (m.type === 'dummy' && m.rar !== null){ const d = Math.hypot(m.x - snap.player.x, m.y - snap.player.y); if (d < 1000 && (!dum || d < dum.d)) dum = {d, rar: m.rar}; }
         const lo = reader.loadout(), mobName = tgt && tgt.info ? tgt.info.name : 'Target Dummy', rar = tgt && tgt.m.rar !== null ? tgt.m.rar : dum ? dum.rar : 7;
         askEngine(lo, mobName, rar);
-        const c = hud.querySelector('[data-fll=c]');
-        if (c) c.textContent = !engineReady ? 'calculator loading…' : !lo ? 'loadout not readable' :
-          calc && calc.err ? 'calculator error: ' + calc.err :
-          calc ? `Your build: ${fmt(calc.dps)} DPS vs ${calc.mob || 'Target Dummy'}${calc.unknown && calc.unknown.length ? ' · unknown: ' + calc.unknown.join(', ') : ''}${talents ? ' · Lvl ' + talents.lvl + ', talents from game' : cfg.code ? ' · talents from link' : ' · talents not read yet'}` : '';
-      }
-      hud.querySelector('[data-fll=s]').textContent = snap && snap.player ? `· ${snap.mobs.length} mobs · ${snap.players.length} flowers` : '· not in a game';
+        const RN = r => r !== null && r !== undefined ? RAR[r] + ' ' : '';
+        if (!snap.player) setHud('#888', '—', 'not in a game');
+        else if (!engineReady) setHud('#6fb6ff', '…', 'calculator loading');
+        else if (!lo) setHud('#ffc861', '—', 'loadout not readable');
+        else if (calc && calc.err) setHud('#ff6b6b', '—', 'calculator error');
+        else if (calc) setHud('#6ff08c', fmt(calc.dps) + ' DPS', 'vs ' + RN(calc.reqRar) + (calc.mob || 'Target Dummy') + (talents ? ' · Lvl ' + talents.lvl : '') +
+          (calc.unknown && calc.unknown.length ? ' · ? ' + calc.unknown.join(', ') : ''));
+      } else setHud('#888', '—', 'not in a game');
     } catch (e){ status = 'error: ' + e.message; reader = null; }
     draw(snap, t); requestAnimationFrame(loop);
   }
@@ -295,7 +294,7 @@
   window.__FLL_DEBUG = () => reader && reader.sample();   // for testing: returns what the overlay sees
   // for testing: the numbers behind each label (read-only summary)
   window.__FLL_STATE = () => { const t = performance.now(), snap = reader && reader.sample();
-    return {build: window.versionHash, status, connected: !!reader, scale: cfg.scale, view: [innerWidth, innerHeight, devicePixelRatio],
+    return {build: window.versionHash, status, connected: !!reader, view: [innerWidth, innerHeight, devicePixelRatio],
       player: snap && snap.player && {x: snap.player.x, y: snap.player.y, r: snap.player.r},
       loadout: reader && reader.loadout(), talents, calc: calc && {dps: calc.dps, mob: calc.mob, unknown: calc.unknown, err: calc.err},
       mobs: snap ? [...track.values()].filter(s => s.lastHit && t - s.lastHit < 15000).map(s => { const st = stats(s, t, snap);

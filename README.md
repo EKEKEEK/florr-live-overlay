@@ -12,13 +12,12 @@ It only reads the game's memory. It never writes memory, never presses keys or c
 1. On this page click **Code → Download ZIP**, then unzip it.
 2. Open chrome://extensions and turn on Developer mode (top right).
 3. Click "Load unpacked" and pick the unzipped folder (the one with manifest.json in it).
-4. Open or reload florr.io. A small "FlorrDpsCal Live" box appears at the bottom left.
+4. Open or reload florr.io. A small "FlorrDpsCal Live" box appears in the bottom-right corner.
 
 ## Use
-- Fight a mob: the label appears under it.
-- Your level and talents are read from the game automatically. "talents" lets you paste a FlorrDpsCal share link instead, if you want to test other talents.
-- "−" / "+": if labels aren't sitting right under the mob, nudge the scale.
-- "hide": turn labels off.
+- A small box in the bottom-right corner shows the DPS FlorrDpsCal calculates for the petals you have equipped, against the mob you're fighting (or a nearby Target Dummy). Your level and talents are read from the game automatically.
+- Fight a mob: a card appears under it with your live DPS, the calculated DPS, your share and rank, whether you're lootable, and when it dies.
+- There are no buttons or settings.
 
 ## Tested
 On 11 Dec 2026, against an Ultra Target Dummy, FlorrDpsCal calculated 149,246 DPS for a level 84 Glass/Lentil build; the game's own dummy readout showed 146,769.
