@@ -1,6 +1,7 @@
 // Runs inside the extension's sandboxed engine page (the real FlorrDpsCal). Answers DPS questions from the game overlay.
 (function(){
   const {BASE,MOBS,S,readCode,applyBuild,curTarget,env,loadout}=window.__E;
+  const initialLevel=S.lvl, initialTal={...S.tal};
   const norm=s=>String(s||"").toLowerCase().replace(/[^a-z0-9]/g,"");
   const PET=Object.fromEntries(BASE.map(p=>[norm(p.n),p.n])),MOB=Object.fromEntries(MOBS.map(m=>[norm(m.n),m.n]));
   // The game's internal petal names that don't match the calculator's names directly.
@@ -9,7 +10,8 @@
     sacrifice:"Blood Sacrifice",splitter:"Soul Splitter",goggles:"Paranormal Goggles",champion_crown:"Champion's Crown"};
   const pName=x=>PA[x]||PET[norm(x)];
   addEventListener("message",e=>{
-    const q=e.data;if(!q||q.fll!==1)return;let out;
+    const q=e.data;if(e.source!==parent||!q||q.fll!==1)return;let out;
+    S.lvl=initialLevel;S.tal={...initialTal};
     try{
       if(q.code){const b=readCode(String(q.code).replace(/^.*#b=/,""));if(b)applyBuild(b)}
       const unknown=[];

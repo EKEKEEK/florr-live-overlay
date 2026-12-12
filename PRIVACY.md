@@ -1,22 +1,26 @@
-# Privacy policy: FlorrDpsCal Live
+# Privacy policy for FlorrDpsCal Live
 
-Last updated: 12 December 2026 (version 0.4.3)
+Last updated 12 December 2026 (version 0.5.0)
 
-FlorrDpsCal Live is a browser extension that draws an overlay on florr.io. It does not collect, store, sell or send any personal data.
+FlorrDpsCal Live runs only on https://florr.io/. It does not collect, store, sell or transmit personal data.
 
-## What it does
-- It runs only on pages at https://florr.io/.
-- It reads florr.io's own language setting from the page, to show its text in the same language.
-- It reads the game's memory inside your own browser tab to see mob health, positions, your equipped petals, your level and your talents. It never changes the game, never presses keys or clicks, and never touches network traffic.
-- It calculates DPS with a copy of the FlorrDpsCal calculator that ships inside the extension.
+## What the extension reads
 
-## What it does not do
-- No data leaves your computer. The extension makes no network requests of its own: no servers, analytics, ads or trackers.
-- It doesn't read your account details, passwords, browsing history or any other website.
-- It has no access to other tabs and asks for no extra permissions.
+The extension reads the game's language setting and local game state, including mob health, positions, equipped petals, level and talents. It uses a packaged copy of FlorrDpsCal to calculate DPS in your browser. It does not modify game memory, automate input or intercept network traffic.
 
 ## Data kept on your device
-One item in florr.io's local storage in your browser, named `FlorrDpsCalLive.layout`: the memory locations the overlay found for the current version of the game, together with that version's id. It lets the overlay skip the search on your next visit, and it is replaced after the next game update. It holds no personal data, never leaves your computer, and clearing florr.io's site data removes it. Everything else is kept in memory only while the florr.io tab is open.
+
+The extension uses two entries in florr.io's local storage.
+
+- `FlorrDpsCalLive.layout` stores the detected game layout and game version so the overlay can reuse them on later visits. A game update may replace this entry.
+- `florrDpsLive.display.05` stores the panel position, collapsed state and label mode.
+
+Clearing florr.io site data removes both entries and may also clear the game's own settings. Combat estimates and fight history stay in memory only while the game tab is open.
+
+## Data sharing
+
+The extension makes no external network requests of its own. It has no analytics, ads or trackers. It does not read passwords, account details, browsing history or other tabs. It requests no additional permissions.
 
 ## Contact
+
 Open an issue at https://github.com/EKEKEEK/florr-live-overlay/issues.

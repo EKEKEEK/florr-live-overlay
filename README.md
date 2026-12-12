@@ -1,42 +1,36 @@
-# florr-live-overlay (FlorrDpsCal Live v0.4.3)
+# FlorrDpsCal Live v0.5.0
 
-A read-only overlay for florr.io. Under the mob you're fighting it shows:
-- your live DPS (measured from the mob's health bar), and the DPS [FlorrDpsCal](https://ekekeek.github.io/FlorrDpsCal/) calculates for the petals and talents you have equipped
-- how much of the mob's health you dealt, your rank among the players hitting it, and every contributor's share
-- whether you're lootable: 15% + top 4 (Common–Ultra) or 1% + top 25 (Super+), freeloot when 25 or fewer flowers hit a Super+ mob, within 2,000 units, resets after 60 s without damage
-- time until you're lootable and until the mob dies
+A read-only overlay for [florr.io](https://florr.io/). Compare your estimated damage per second with the [FlorrDpsCal](https://ekekeek.github.io/FlorrDpsCal/) prediction for your equipped petals and talents.
 
-It only reads the game's memory. It never writes memory, never presses keys or clicks, and never touches network traffic.
+## Install in Chrome
 
-## Install (Chrome)
-**From the Chrome Web Store:** [FlorrDpsCal Live](https://chromewebstore.google.com/detail/ajajmegbbgacmclhhmolhbkbodhficml), then click **Add to Chrome** and open florr.io.
+Use the [Chrome Web Store](https://chromewebstore.google.com/detail/ajajmegbbgacmclhhmolhbkbodhficml) for the published version. The source here may be newer.
 
-Or load it yourself (for the newest version before it reaches the store):
-1. On this page click **Code → Download ZIP**, then unzip it.
-2. Open chrome://extensions and turn on Developer mode (top right).
-3. Click "Load unpacked" and pick the unzipped folder (the one with manifest.json in it).
-4. Open or reload florr.io. A small "FlorrDpsCal Live" box appears in the bottom-right corner.
+To try this version locally, download **Code → Download ZIP** and extract it. Disable any other copy of FlorrDpsCal Live to avoid duplicate overlays. Open `chrome://extensions`, turn on Developer mode, select **Load unpacked**, and choose the folder containing `manifest.json`. Reload florr.io.
 
-## Use
-- A small box in the bottom-right corner shows the DPS FlorrDpsCal calculates for the petals you have equipped, against the mob you're fighting (or a nearby Target Dummy). Your level and talents are read from the game automatically.
-- Fight a mob: a card appears under it with your live DPS, the calculated DPS, your share and rank, whether you're lootable, and when it dies.
-- Your summons (from Eggs and the like) get no labels, but their hits count toward your share and loot status. Other players' summons count for them.
-- When mobs you're hitting are close together, their cards stack instead of overlapping.
-- After a kill, the corner box shows your average DPS over that fight and how close it came to the calculated DPS (fights of 1 s or more).
-- Text follows the game's language setting: English, 中文, Español or Русский.
-- There are no buttons or settings.
+## Controls
 
-## Tested
-On 11 Dec 2026, against an Ultra Target Dummy, FlorrDpsCal calculated 149,246 DPS for a level 84 Glass/Lentil build; the game's own dummy readout showed 146,769.
+- Drag the panel header to move it. Double-click the header to return it to the bottom right.
+- Use **−** to collapse the panel and **+** to expand it.
+- Click **Detailed** to cycle through Compact, Hidden and Detailed. Hidden removes the mob labels while keeping the panel available.
+- The panel remembers its position, size mode and label preference locally. Text follows the game language in English, Chinese, Spanish or Russian.
+
+## Reading a fight
+
+**Live DPS** estimates your recent damage from changes in mob health over a rolling three-second window. **Calc DPS** predicts damage for your build against the current target. Target Dummies heal every tick, so use the game's own readout to measure actual dummy DPS.
+
+The progress bar compares your estimated share with the damage threshold. Rank and distance also matter. The overlay checks 15% and a top-four rank through Ultra, or 1% and a top-25 rank for Super and above. It checks a range of 2,000 units and expires contributions after 60 seconds without damage. The game decides who receives loot.
+
+Detailed mode shows the primary target's damage, other contributors, and estimated time to kill. Secondary targets use smaller labels. After a fight lasting at least one second, the panel shows your average DPS for ten seconds.
+
+## Limitations
+
+- The game reports health in steps of 1/255 without identifying the attacker. The overlay splits damage among nearby attackers and uses recent contact to estimate delayed hits. Summons count toward their owner's share. Shared fights, indirect damage, healing and disappearing mobs can affect accuracy.
+- Game updates can interrupt detection. The overlay caches game layout information by version. Talent detection may fail when many points are unspent. The calculator then uses defaults.
+- v0.5.0 passed 16 simulated browser checks covering the calculator, combat accounting and controls. Live gameplay validation is still pending. An earlier test on 11 December 2026 predicted 149,246 DPS for a level 84 Glass/Lentil build against an Ultra Target Dummy. The game showed 146,769.
 
 ## Files
-- `live.js`: the overlay (memory reader, damage tracking, labels)
-- `data.js`: max health of every mob at every rarity, from FlorrDpsCal
-- `engine.html`: the FlorrDpsCal calculator plus `bridge.js`, run in a hidden sandboxed frame for the "Calculated" number
-- `base.js`: tells the overlay where the extension's files are
 
-## Limits
-- Target Dummies heal every tick, so live DPS can't be measured on them; use the game's own DPS readout under the dummy. The "Your build" line still shows the calculated DPS for that dummy's rarity.
-- The game only sends each mob's health as a fraction in 1/255 steps, and doesn't say who dealt the damage. Damage is credited to the flowers whose petals are touching the mob at that moment, split evenly; poison and lightning go to whoever touched it in the last 3 s. It's an estimate when several players fight the same mob.
-- After a florr update the overlay finds its way around the game's memory again on its own, from scratch if it has to (the box says "adapting to the game update…" for a few seconds; it needs you in a game with petals out). It finds the game's name tables and object table by what they contain, and maps how game objects are laid out from what can be checked: your petals point back at you and orbit close by, mob and petal ids name real table entries, full health reads 255, and your talents must be for the level shown on your flower. What it found is saved in your browser with the game's version, so this happens once per florr update, not on every visit. Talents aren't found for a player with more than a tenth of their talent points unspent; the calculator then counts no talents. One thing it can't re-learn alone is how a summoned mob is marked, so after a big update summons may get labels until a new version.
-- Unofficial; not made by or affiliated with M28. Using client-side tools is at your own risk.
+`live.js` handles tracking and display. `data.js` contains mob stats and names. `base.js` locates the packaged files. `engine.html` includes the calculator and a copy of `bridge.js`. Keep both copies of the bridge in sync.
+
+The overlay reads game state locally and does not write game memory, automate input or intercept network traffic. See the [privacy policy](PRIVACY.md). This project is unofficial and unaffiliated with M28. Use client-side tools at your own risk.
