@@ -9,6 +9,9 @@ A read-only overlay for florr.io. Under the mob you're fighting it shows:
 It only reads the game's memory. It never writes memory, never presses keys or clicks, and never touches network traffic.
 
 ## Install (Chrome)
+**From the Chrome Web Store:** [FlorrDpsCal Live](https://chromewebstore.google.com/detail/ajajmegbbgacmclhhmolhbkbodhficml), then click **Add to Chrome** and open florr.io.
+
+Or load it yourself (for the newest version before it reaches the store):
 1. On this page click **Code → Download ZIP**, then unzip it.
 2. Open chrome://extensions and turn on Developer mode (top right).
 3. Click "Load unpacked" and pick the unzipped folder (the one with manifest.json in it).
