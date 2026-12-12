@@ -17,6 +17,7 @@ It only reads the game's memory. It never writes memory, never presses keys or c
 ## Use
 - A small box in the bottom-right corner shows the DPS FlorrDpsCal calculates for the petals you have equipped, against the mob you're fighting (or a nearby Target Dummy). Your level and talents are read from the game automatically.
 - Fight a mob: a card appears under it with your live DPS, the calculated DPS, your share and rank, whether you're lootable, and when it dies.
+- Summoned mobs (from Eggs, Mysterious Stick and the like) are ignored.
 - There are no buttons or settings.
 
 ## Tested

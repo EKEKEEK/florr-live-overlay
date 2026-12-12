@@ -9,7 +9,8 @@
   // ---- Memory layout for game build cf6185d2 (found by reading the client; changes every game update) ----
   const BUILD = 'cf6185d2dc13ee53eb001bc77cf608c2106c6e61';
   const L = {worldPointer:6373888, table:1504, segments:64, slots:512, stride:408, handle:28,
-    basic:64, position:68, petal:72, player:76, size:80, health:84, mob:100,
+    basic:64, position:68, // mob component: +12 bit0 = summoned, +13 type, +14 rarity
+     petal:72, player:76, size:80, health:84, mob:100,
     controllerCount:876, controllers:884, controlledRecord:96, owner:148,
     metadata:5280080, metadataStride:1384, rarityTable:4473148, petalMetadata:5769008, petalStride:40,
     loadoutCount:4703220, loadoutSlots:4703340,
@@ -95,6 +96,7 @@
           if (pl){ const f = {...at, id, addr: e, me: e === me, r: this.radius(this.comp(e, L.size, 68)) || 25}; players.push(f); if (f.me) player = f; continue; }
           if (pet){ const o = this.w(e + L.owner); if (o) petals.push({...at, owner: o}); continue; }
           if (mob && h){
+            if (this.d.getUint8(mob + 12) & 1) continue;   // summoned mob (the game's Summon marker): ignored
             const typeId = this.d.getUint8(mob + 13), rar = this.d.getUint8(mob + 14);
             let type = null; if (typeId >= 1 && typeId <= 84){ const m = L.metadata + typeId * L.metadataStride; if (this.d.getUint8(m + 4) === typeId) type = this.str(this.w(m)); }
             mobs.push({id, addr: e, type, rar: rar <= 9 ? rar : null, x: at.x, y: at.y,
