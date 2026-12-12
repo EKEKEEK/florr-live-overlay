@@ -22,11 +22,11 @@ Under the mob you're fighting it shows:
 • Whether you're lootable (15% and top 4 for Common–Ultra, 1% and top 25 for Super and up), or how long until you are
 • How long until the mob dies
 
-A small box in the bottom-right corner shows your build's calculated DPS against your target. Summoned mobs are ignored. There are no buttons or settings.
+A small box in the bottom-right corner shows your build's calculated DPS against your target, and after each kill your average DPS for that fight. Your summons' hits count as yours. Close-together labels stack neatly. Text follows the game's language: English, 中文, Español, Русский. There are no buttons or settings.
 
 Read-only: it never changes the game, never presses keys or clicks for you, and never touches network traffic. No data leaves your computer.
 
-When florr.io updates, the overlay pauses and says it needs an update until a new version is released.
+When florr.io updates, the overlay finds its way around the new game version by itself in most cases.
 
 Unofficial fan-made tool. Not made by or affiliated with florr.io or M28.
 Source code: https://github.com/EKEKEEK/florr-live-overlay
