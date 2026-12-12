@@ -17,7 +17,16 @@
     loadoutCount:4703220, loadoutSlots:4703340,
     // Talents: owned-talent bitset (bit = talent id), 'talents received' flag, player level, talent table (stride 56, name ptr at +0, id at +4, TP cost at +16).
     talentBits:5138872, talentLoaded:5145992, level:5145836, talentMeta:5700160, talentStride:56, talentCount:112};
-  let L = KNOWN, adapted = false;
+  // Entity layouts seen so far: where each game object keeps its parts. Picked by build, else whichever finds your flower, else mapped by Find.layout().
+  const LAYOUTS = {
+    cf6185d2: {position:68, petal:72, player:76, size:80, health:84, mob:100, owner:148, posF64:1, posFlag:352, posX:360, posY:368, radiusIn:'size', radiusOff:16,
+      hpByte:12, mobSummon:12, mobType:13, mobRar:14, petType:12, petRar:13, ctlCount:876, ctlList:884, ctlRec:96},
+    // build ecbdece7 (12 Dec 2026): positions are 32-bit, in a 3-slot history (slot 0 is now); radius sits in the position part; summon marker unverified
+    ecbdece7: {position:68, petal:80, player:76, size:0, health:84, mob:100, owner:136, posF64:0, posFlag:-1, posX:56, posY:60, radiusIn:'pos', radiusOff:16,
+      hpByte:13, mobSummon:14, mobType:12, mobRar:13, petType:13, petRar:14, ctlCount:344, ctlList:352, ctlRec:140}};
+  const layoutFor = h => LAYOUTS[String(h || '').slice(0, 8)] || LAYOUTS[Object.keys(LAYOUTS).pop()];   // unknown build: start from the newest
+  Object.assign(KNOWN, LAYOUTS.cf6185d2);
+  let L = KNOWN, adapted = false, layoutName = 'cf6185d2';
 
   // ---- Language: follows the game's language setting ----
   const LANG = (() => { let s = ''; try { s = localStorage.getItem('florrio_lang') || ''; } catch (e) {} s = (s || navigator.language || 'en').slice(0, 2).toLowerCase();
@@ -73,6 +82,76 @@
       const str = p => { if (!p || p + 48 > n) return null; let s = ''; for (let i = 0; i < 48; i++){ const c = u8[p + i]; if (!c) return s; if (c < 32 || c > 126) return null; s += String.fromCharCode(c); } return null; };
       const id = p => { const s = str(p); return s && /^[a-z][a-z0-9_]*$/.test(s) ? s : null; };
       return {n, u8, u32, LIM, at, str, id}; },
+    // Entity layout: where each game object keeps its position, health, type and owner. Game updates can move these too, so it is mapped from
+    // what can be checked: your flower is named by a short list in the world record, your petals point back at you, petals orbit within a few
+    // hundred units of you, mob and petal ids name real entries in the tables, and full health reads 255. Needs you in a game with petals out.
+    layout(r, world){
+      const ents = [];
+      for (let s = 0; s < L.segments; s++){ const base = r.w(world + L.table + s * 4); if (!base || !r.ok(base, L.slots * L.stride)) continue;
+        for (let k = 0; k < L.slots; k++){ const e = base + k * L.stride, h = r.w(e + L.handle); if (h >= 32768 && (h & 32767) === s * 512 + k && r.w(e) === world) ents.push(e); } }
+      if (ents.length < 3) return (Find.why = 'step 1', null);
+      const C = new Map(); for (const e of ents){ const o = {}; for (let k = 4; k < L.stride; k += 4){ const p = r.w(e + k); if (p > 65536 && r.ok(p, 720) && r.w(p) === e) o[k] = p; } C.set(e, o); }
+      const u8 = (p) => r.d.getUint8(p), f32 = p => r.d.getFloat32(p, true), f64 = p => r.d.getFloat64(p, true);
+      const out = {};
+      // 1. you: the entity a short list in the world record names, and that at least two other objects (your petals) point back at
+      const pointedAt = t => { let n = 0; for (const e of ents) if (e !== t) for (let k = 4; k < L.stride; k += 4) if (r.w(e + k) === t){ n++; break; } return n; };
+      const cands = [];
+      for (let o = 8; o < 4096 && cands.length < 24; o += 4){ const cnt = r.w(world + o - 8); if (cnt < 1 || cnt > 32) continue; const list = r.w(world + o); if (!r.ok(list, 8)) continue; const rec = r.w(list); if (!r.ok(rec, 256)) continue;
+        for (let k = 4; k < 256; k += 4){ const t = r.w(rec + k); if (C.has(t) && Object.keys(C.get(t)).length >= 5 && pointedAt(t) >= 2) cands.push({ctlCount: o - 8, ctlList: o, ctlRec: k, me: t}); } }
+      if (!cands.length) return (Find.why = 'step 2', null);
+      // the rest only works out for your real flower, so try each candidate in turn
+      const why = [];
+      for (const c of cands){ const o = this.mapFrom(r, ents, C, c); if (o) return o; why.push(c.ctlList + '+' + c.ctlRec + ': ' + Find.why); }
+      return (Find.why = why.join('; '), null);
+    },
+    mapFrom(r, ents, C, cand){
+      const u8 = (p) => r.d.getUint8(p), f32 = p => r.d.getFloat32(p, true), f64 = p => r.d.getFloat64(p, true);
+      const out = {ctlCount: cand.ctlCount, ctlList: cand.ctlList, ctlRec: cand.ctlRec}, me = cand.me;
+      const meC = C.get(me);
+      // 2. your petals point back at you
+      let best = 0; for (let k = 4; k < L.stride; k += 4){ let n = 0; for (const e of ents) if (e !== me && r.w(e + k) === me) n++; if (n > best){ best = n; out.owner = k; } }
+      if (best < 2) return (Find.why = 'step 3', null);
+      const mine = ents.filter(e => e !== me && r.w(e + out.owner) === me);
+      const name = (tbl, S, id) => r.str(r.w(tbl + id * S));
+      // 3. petal part: a part your petals have and you don't, holding (petal id, rarity)
+      for (const c of Object.keys(C.get(mine[0])).map(Number)){ if (out.petal || meC[c] || !mine.every(e => C.get(e)[c])) continue;
+        for (let b = 12; b < 40; b++) if (mine.every(e => { const p = C.get(e)[c], id = u8(p + b); return id > 0 && id < L.petalCount && u8(p + b + 1) <= 9 && name(L.petalMetadata, L.petalStride, id); })){ Object.assign(out, {petal: c, petType: b, petRar: b + 1}); break; } }
+      if (!out.petal) return (Find.why = 'step 4', null);
+      // 4. mob part: holds (mob type, rarity); never on you or your petals, and only on objects that have every part you and your petals share (position, health…)
+      const shared = Object.keys(meC).map(Number).filter(c => mine.every(e => C.get(e)[c])).sort((a, b) => a - b);
+      const has = c => ents.filter(e => C.get(e)[c] && shared.every(x => C.get(e)[x]));
+      // (every part starts with a 12-byte header: owner pointer, then ids shared by all of an object's parts, so fields are searched after it)
+      for (const c of [...new Set(ents.flatMap(e => Object.keys(C.get(e)).map(Number)))].sort((a, b) => has(b).length - has(a).length)){ if (out.mob || meC[c] || c === out.petal) continue;
+        const list = has(c); if (!list.length) continue;
+        for (let b = 12; b < 40; b++) if (list.every(e => { const p = C.get(e)[c], id = u8(p + b); return id > 0 && id < L.mobCount && u8(L.metadata + id * L.metadataStride + 4) === id && u8(p + b + 1) <= 9 && name(L.metadata, L.metadataStride, id); })){ Object.assign(out, {mob: c, mobType: b, mobRar: b + 1}); break; } }
+      if (!out.mob) return (Find.why = 'no mobs in view', null);
+      // 5. player part: on you and on no mob or petal
+      const mobsE = has(out.mob);
+      out.player = Object.keys(meC).map(Number).filter(c => !mine.some(e => C.get(e)[c]) && !mobsE.some(e => C.get(e)[c])).sort((a, b) => has(a).length - has(b).length)[0];
+      if (!out.player) return (Find.why = 'step 5', null);
+      // 6. position: the first number pair (32- or 64-bit) that looks like a map coordinate and puts every petal of yours 15–400 units from you
+      const xy = (e, c, o, wide) => { const p = C.get(e)[c]; const x = wide ? f64(p + o) : f32(p + o), y = wide ? f64(p + o + 8) : f32(p + o + 4); return Number.isFinite(x) && Number.isFinite(y) && Math.abs(x) < 1e6 && Math.abs(y) < 1e6 && (x || y) ? [x, y] : null; };
+      for (const c of shared){ if (out.position) break;
+        for (let o = 4; o < 700 && !out.position; o += 4) for (const wide of [false, true]){ const m = xy(me, c, o, wide); if (!m || !m[0] || !m[1] || Math.abs(m[0]) + Math.abs(m[1]) < 500) continue;   // map coordinates, not small offsets
+          if (mine.every(e => { const q = xy(e, c, o, wide); return q && Math.hypot(q[0] - m[0], q[1] - m[1]) >= 15 && Math.hypot(q[0] - m[0], q[1] - m[1]) <= 400; }) &&
+              mobsE.every(e => !C.get(e)[c] || xy(e, c, o, wide))){ Object.assign(out, {position: c, posF64: wide ? 1 : 0, posFlag: -1, posX: o, posY: o + (wide ? 8 : 4)}); break; } } }
+      if (!out.position) return (Find.why = 'step 6', null);
+      // 7. radius: a 32-bit number in the position part that reads 15–80 for you and 3–5000 for every mob (else a default is used)
+      for (let o = 4; o < out.posX; o += 4){ const v = f32(C.get(me)[out.position] + o); if (!(v >= 15 && v <= 80)) continue;
+        if (mobsE.every(e => { const p = C.get(e)[out.position]; const w = p && f32(p + o); return !p || (w >= 3 && w <= 5000); })){ Object.assign(out, {radiusIn: 'pos', radiusOff: o}); break; } }
+      if (!out.radiusIn) Object.assign(out, {radiusIn: 'none', radiusOff: 0});
+      // 8. health: a part on you, your petals and mobs with a byte that reads 255 (full) for most of them
+      let hb = 0;
+      for (const c of shared){ if (!mobsE.every(e => C.get(e)[c])) continue; const list = [me, ...mine, ...mobsE];
+        for (let b = 12; b < 40; b++){ let full = 0, zero = 0; for (const e of list){ const v = u8(C.get(e)[c] + b); if (v === 255) full++; if (!v) zero++; }
+          if (zero <= list.length * .25 && full > hb && full >= list.length * .5){ hb = full; Object.assign(out, {health: c, hpByte: b}); } } }
+      if (!out.health) return (Find.why = 'step 7', null);
+      // 9. summon marker: only known for layouts seen before (it is checked against a real summon); otherwise summons aren't told apart
+      out.mobSummon = -1;
+      for (const k in LAYOUTS){ const K = LAYOUTS[k]; if (K.mob === out.mob && K.mobType === out.mobType) out.mobSummon = K.mobSummon; }
+      out.size = 0;
+      return out;
+    },
     // name tables: rarity names, petal table (none, basic, light…), talent table (id at +4), mob table (type in byte +4, 1 = rock)
     tables(buf){
       const {u8, u32, LIM, at, str, id} = this.view(buf), words = ['common', 'none', 'rock'];
@@ -135,10 +214,11 @@
     tablesOk(){ return this.str(this.w(L.rarityTable)) === 'common' && this.str(this.w(L.petalMetadata)) === 'none' && this.str(this.w(L.petalMetadata + L.petalStride)) === 'basic' &&
       this.d.getUint8(L.metadata + L.metadataStride + 4) === 1 && this.str(this.w(L.metadata + L.metadataStride)) === 'rock'; }
     comp(e, off, size){ const p = this.w(e + off); return p && this.ok(p, size) && this.w(p) === e ? p : 0; }
-    pos(p){ if (!p || this.d.getUint8(p + 352) !== 1) return null;
-      const x = this.d.getFloat64(p + 360, true), y = this.d.getFloat64(p + 368, true);
-      return Number.isFinite(x) && Number.isFinite(y) ? {x, y} : null; }
-    radius(sz){ if (!sz) return null; const r = this.d.getFloat32(sz + 16, true); return Number.isFinite(r) && r > 0 && r < 10000 ? r : null; }
+    pos(p){ if (!p || (L.posFlag >= 0 && this.d.getUint8(p + L.posFlag) !== 1)) return null;
+      const x = L.posF64 ? this.d.getFloat64(p + L.posX, true) : this.d.getFloat32(p + L.posX, true), y = L.posF64 ? this.d.getFloat64(p + L.posY, true) : this.d.getFloat32(p + L.posY, true);
+      return Number.isFinite(x) && Number.isFinite(y) && Math.abs(x) < 1e7 && Math.abs(y) < 1e7 ? {x, y} : null; }
+    radius(e, p){ const q = L.radiusIn === 'size' ? this.comp(e, L.size, 64) : L.radiusIn === 'pos' ? p : 0; if (!q) return null;
+      const r = this.d.getFloat32(q + L.radiusOff, true); return Number.isFinite(r) && r > 0 && r < 10000 ? r : null; }
     // Your equipped petals (top row): {type, rarity} byte pairs; names come from the client's petal table.
     loadout(){
       if (this.mem.buffer !== this.buf) this.refresh();
@@ -169,33 +249,34 @@
     sample(){
       if (this.mem.buffer !== this.buf) this.refresh();
       const world = this.w(L.worldPointer); if (!world || !this.ok(world, L.table + L.segments * 4)) return null;
-      let me = 0; const cc = this.w(world + L.controllerCount);
-      if (cc > 0 && cc <= 32){ const list = this.w(world + L.controllers), c = list && this.w(list); if (c && this.ok(c, 108)) me = this.w(c + L.controlledRecord); }
+      let me = 0, ents = 0; const cc = this.w(world + L.ctlCount);
+      if (cc > 0 && cc <= 32){ const list = this.w(world + L.ctlList), c = list && this.w(list); if (c && this.ok(c, L.ctlRec + 4)) me = this.w(c + L.ctlRec); }
       const mobs = [], petals = [], players = [], summons = []; let player = null;
       for (let s = 0; s < L.segments; s++){
         const base = this.w(world + L.table + s * 4); if (!base || !this.ok(base, L.slots * L.stride)) continue;
         for (let k = 0; k < L.slots; k++){
           const e = base + k * L.stride, id = this.w(e + L.handle);
           if (id < 32768 || (id & 32767) !== s * 512 + k || this.w(e) !== world) continue;
-          const h = this.comp(e, L.health, 15), p = this.comp(e, L.position, 376); if (!p) continue;
-          const mob = this.comp(e, L.mob, 16), pet = this.comp(e, L.petal, 33), pl = this.comp(e, L.player, 24);
+          ents++;
+          const h = this.comp(e, L.health, 64), p = this.comp(e, L.position, L.posY + 8); if (!p) continue;
+          const mob = this.comp(e, L.mob, 64), pet = this.comp(e, L.petal, 64), pl = this.comp(e, L.player, 24);
           const at = this.pos(p); if (!at) continue;
-          if (pl){ const f = {...at, id, addr: e, me: e === me, r: this.radius(this.comp(e, L.size, 68)) || 25}; players.push(f); if (f.me) player = f; continue; }
-          if (pet){ const o = this.w(e + L.owner); if (o) petals.push({...at, owner: o, kind: this.d.getUint8(pet + 12) + '/' + this.d.getUint8(pet + 13)}); continue; }
+          if (pl){ const f = {...at, id, addr: e, me: e === me, r: this.radius(e, p) || 25}; players.push(f); if (f.me) player = f; continue; }
+          if (pet){ const o = this.w(e + L.owner); if (o) petals.push({...at, owner: o, kind: this.d.getUint8(pet + L.petType) + '/' + this.d.getUint8(pet + L.petRar)}); continue; }
           if (mob && h){
             // summoned mob (the game's Summon marker): no label; its hits count for the player who summoned it
-            if (this.d.getUint8(mob + 12) & 1){ summons.push({...at, owner: this.w(e + L.owner), r: this.radius(this.comp(e, L.size, 68)) || 30}); continue; }
-            const typeId = this.d.getUint8(mob + 13), rar = this.d.getUint8(mob + 14);
+            if (L.mobSummon >= 0 && this.d.getUint8(mob + L.mobSummon) & 1){ summons.push({...at, owner: this.w(e + L.owner), r: this.radius(e, p) || 30}); continue; }
+            const typeId = this.d.getUint8(mob + L.mobType), rar = this.d.getUint8(mob + L.mobRar);
             let type = null; if (typeId >= 1 && typeId < L.mobCount){ const m = L.metadata + typeId * L.metadataStride; if (this.d.getUint8(m + 4) === typeId) type = this.str(this.w(m)); }
             mobs.push({id, addr: e, type, rar: rar <= 9 ? rar : null, x: at.x, y: at.y,
-              r: this.radius(this.comp(e, L.size, 68)) || 30, hp: this.d.getUint8(h + 12) / 255});
+              r: this.radius(e, p) || 30, hp: this.d.getUint8(h + L.hpByte) / 255});
           }
         }
       }
       // a summon's owner is stored like a petal's (the owner's address); keep it only if it is a flower in view
       const flowers = new Set(players.map(f => f.addr));
       for (const m of summons) if (!flowers.has(m.owner)) m.owner = 0;
-      return {player, players, mobs, petals, summons, me};
+      return {player, players, mobs, petals, summons, me, ents};
     }
   }
 
@@ -378,6 +459,15 @@
   // ---- Main loop ----
   let reader = null, status = 'waiting', errMsg = '', lastFind = -1e9;
   const hasAll = () => L.loadoutCount && L.talentLoaded;
+  let noPlayer = 0, lastLayout = -1e9;
+  const LAYOUT_KEYS = ['position','petal','player','size','health','mob','owner','posF64','posFlag','posX','posY','radiusIn','radiusOff','hpByte','mobSummon','mobType','mobRar','petType','petRar','ctlCount','ctlList','ctlRec'];
+  function fixLayout(){
+    const keep = L, world = reader.w(L.worldPointer);
+    for (const k in LAYOUTS){ L = {...keep, ...LAYOUTS[k]}; const s = reader.sample(); if (s && s.player){ layoutName = k; return true; } }
+    L = keep; const o = world && Find.layout(reader, world);
+    if (o){ L = {...keep, ...o}; const s = reader.sample(); if (s && s.player){ layoutName = 'mapped'; return true; } }
+    L = keep; return false;
+  }
   function connect(t){
     const asm = window.Module && window.Module.asm; if (!asm) return false;
     const mem = Object.values(asm).find(v => v instanceof WebAssembly.Memory); if (!mem) return false;
@@ -387,7 +477,8 @@
     if (t - lastFind < 2000) return false; lastFind = t;
     const o = Find.tables(mem.buffer);
     if (!o.rarityTable || !o.petalMetadata || !o.metadata){ status = 'needsUpdate'; return false; }
-    L = {...KNOWN, ...o, worldPointer: 0, loadoutCount: 0, loadoutSlots: 0, talentBits: 0, talentLoaded: 0, level: 0};
+    L = {...KNOWN, ...layoutFor(window.versionHash), ...o, worldPointer: 0, loadoutCount: 0, loadoutSlots: 0, talentBits: 0, talentLoaded: 0, level: 0};
+    layoutName = LAYOUTS[String(window.versionHash || '').slice(0, 8)] ? String(window.versionHash).slice(0, 8) : 'ecbdece7?';
     if (!o.talentMeta) L.talentMeta = 0;
     if (!r.tablesOk()){ status = 'needsUpdate'; return false; }
     L.worldPointer = Find.world(mem.buffer);
@@ -396,9 +487,13 @@
   }
   // After an update, the loadout needs your petals out and the talents need the game to have sent them: keep looking until both are found.
   function adaptMore(snap, t){
-    if (!adapted || hasAll() || t - lastFind < 3000) return; lastFind = t;
+    if (!adapted) return;
+    if (snap && snap.ents > 3 && !snap.player){ noPlayer = noPlayer || t; if (t - noPlayer > 1500 && t - lastLayout > 3000){ lastLayout = t; fixLayout(); } } else noPlayer = 0;
+    if (hasAll() || t - lastFind < 3000) return; lastFind = t;
     const buf = reader.mem.buffer;
     if (!L.loadoutCount && snap && snap.player){ const kinds = snap.petals.filter(p => p.owner === snap.me).map(p => p.kind), a = Find.loadout(buf, kinds); if (a) L = {...L, loadoutCount: a, loadoutSlots: a + 120}; }
+    // some builds fill in the talent table only once you're logged in and in a game, so keep looking for it too
+    if (!L.talentMeta){ const o = Find.tables(buf); if (o.talentMeta) L = {...L, talentMeta: o.talentMeta, talentStride: o.talentStride, talentCount: o.talentCount}; }
     if (!L.talentLoaded && L.talentMeta){ const a = Find.talents(buf); if (a) L = {...L, talentLoaded: a, level: a - 156, talentBits: a - 7120}; }
   }
   function loop(){
@@ -433,9 +528,11 @@
     const o = Find.tables(buf), keep = L; L = {...L, ...o}; const s = reader && reader.sample();
     const res = {...o, worldPointer: Find.world(buf), loadoutCount: Find.loadout(buf, s ? s.petals.filter(p => p.owner === s.me).map(p => p.kind) : []), talentLoaded: Find.talents(buf)};
     L = keep; res.ms = Math.round(performance.now() - t0); res.matches = Object.fromEntries(Object.keys(res).filter(k => k in KNOWN).map(k => [k, res[k] === KNOWN[k]])); return res; };
+  // for testing: map the entity layout from scratch and compare with the one in use
+  window.__FLL_MAP = () => { const o = reader && Find.layout(reader, reader.w(L.worldPointer)); return !o ? {failed: Find.why} : {found: o, same: Object.fromEntries(LAYOUT_KEYS.filter(k => k in o).map(k => [k, o[k] === L[k]]))}; };
   // for testing: the numbers behind each label (read-only summary)
   window.__FLL_STATE = () => { const t = performance.now(), snap = reader && reader.sample();
-    return {build: window.versionHash, status, adapted, lang: LANG, connected: !!reader, view: [innerWidth, innerHeight, devicePixelRatio],
+    return {build: window.versionHash, status, adapted, layout: layoutName, entity: Object.fromEntries(LAYOUT_KEYS.map(k => [k, L[k]])), lang: LANG, connected: !!reader, view: [innerWidth, innerHeight, devicePixelRatio],
       player: snap && snap.player && {x: snap.player.x, y: snap.player.y, r: snap.player.r}, summons: snap && snap.summons,
       loadout: reader && reader.loadout(), talents, calc: calc && {dps: calc.dps, mob: calc.mob, unknown: calc.unknown, err: calc.err},
       mobs: snap ? [...track.values()].filter(s => s.lastHit && t - s.lastHit < 15000).map(s => { const st = stats(s, t, snap);
