@@ -1,4 +1,4 @@
-# florr-live-overlay (FlorrDpsCal Live v0.4.2)
+# florr-live-overlay (FlorrDpsCal Live v0.4.3)
 
 A read-only overlay for florr.io. Under the mob you're fighting it shows:
 - your live DPS (measured from the mob's health bar), and the DPS [FlorrDpsCal](https://ekekeek.github.io/FlorrDpsCal/) calculates for the petals and talents you have equipped

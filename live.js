@@ -172,10 +172,13 @@
         // table: a run of segment pointers in the world record; each object sits a whole number of strides into one segment
         for (let T = 4; T < 8192; T += 4){
           const segs = []; for (let s = 0; s < 256; s++){ const b = u32[(w + T + s * 4) >>> 2]; if (b && !P(b)) break; segs.push(b); }
-          if (segs.length < 1) continue;
-          // each object belongs to the nearest segment start below it
-          const where = es.map(e => { let best = null; for (let s = 0; s < segs.length; s++){ const b = segs[s]; if (b && e >= b && (e - b) % stride === 0 && (e - b) / stride < 32768 && (!best || (e - b) / stride < best[1])) best = [s, (e - b) / stride]; } return best; });
-          if (where.filter(Boolean).length < es.length * .8) continue;
+          if (segs.filter(Boolean).length < 2) continue;
+          // each object belongs to the nearest segment start below it (binary search over the sorted starts)
+          const starts = segs.map((b, s) => [b, s]).filter(x => x[0]).sort((a, b) => a[0] - b[0]);
+          const where = es.map(e => { let lo = 0, hi = starts.length - 1, k = -1; while (lo <= hi){ const m = (lo + hi) >> 1; if (starts[m][0] <= e){ k = m; lo = m + 1; } else hi = m - 1; }
+            if (k < 0) return null; const d = e - starts[k][0]; return d % stride === 0 && d / stride < 32768 ? [starts[k][1], d / stride] : null; });
+          // (old blocks the game freed, e.g. after changing zones, still hold objects naming this world, so only part of them fit)
+          if (where.filter(Boolean).length < 3) continue;
           // handle: a number in the object whose low 15 bits are segment*slots + slot, with the high bit set
           for (let H = 4; H < stride; H += 4) for (const slots of [512, 256, 1024, 128, 2048, 64, 4096]){
             // (empty slots keep their old pointers, so only objects whose handle has the 'live' bit count)

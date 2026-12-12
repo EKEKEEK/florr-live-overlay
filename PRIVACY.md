@@ -1,6 +1,6 @@
 # Privacy policy: FlorrDpsCal Live
 
-Last updated: 12 December 2026 (version 0.4.2)
+Last updated: 12 December 2026 (version 0.4.3)
 
 FlorrDpsCal Live is a browser extension that draws an overlay on florr.io. It does not collect, store, sell or send any personal data.
 
