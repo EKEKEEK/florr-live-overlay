@@ -1,6 +1,6 @@
 # Privacy policy: FlorrDpsCal Live
 
-Last updated: 11 December 2026 (version 0.4)
+Last updated: 12 December 2026 (version 0.4.2)
 
 FlorrDpsCal Live is a browser extension that draws an overlay on florr.io. It does not collect, store, sell or send any personal data.
 
@@ -16,7 +16,7 @@ FlorrDpsCal Live is a browser extension that draws an overlay on florr.io. It do
 - It has no access to other tabs and asks for no extra permissions.
 
 ## Data kept on your device
-None. The overlay keeps its numbers in memory only while the florr.io tab is open.
+One item in florr.io's local storage in your browser, named `FlorrDpsCalLive.layout`: the memory locations the overlay found for the current version of the game, together with that version's id. It lets the overlay skip the search on your next visit, and it is replaced after the next game update. It holds no personal data, never leaves your computer, and clearing florr.io's site data removes it. Everything else is kept in memory only while the florr.io tab is open.
 
 ## Contact
 Open an issue at https://github.com/EKEKEEK/florr-live-overlay/issues.
