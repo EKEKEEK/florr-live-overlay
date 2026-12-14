@@ -4,7 +4,7 @@
 (() => {
   'use strict';
   if (window.__FLL && window.__FLL.stop) window.__FLL.stop(); else if (window.__FLL) return;
-  let stopped = false; window.__FLL = {stop(){ stopped = true; cv.remove(); hud.remove(); if (engine) engine.remove(); }};
+  const life = new AbortController(); let stopped = false; window.__FLL = {stop(){ stopped = true; life.abort(); observer.disconnect(); cv.remove(); hud.remove(); if (engine) engine.remove(); }};
 
   // ---- Memory layout for game build cf6185d2 (found by reading the client) ----
   // Where the tables live changes with every game update; findLayout() below looks for them again by their contents.
@@ -400,7 +400,7 @@
   function markDead(s, t){ if (s.deadAt) return; s.deadAt = t;
     if (popLive && (s.ex || s.firstMine)){ s.kill = {mob: s.info && s.info.name, rar: s.m.rar, at: t, exact: true, players: [...s.by.keys()].filter(o => o !== '?').length, solo: s.by.size <= 1,
       calc: calc && calc.dps && s.info && calc.reqMob === s.info.name && calc.reqRar === s.m.rar ? Math.round(calc.dps) : null}; exKill(s); kills.push(s.kill); return; }
-    if (s.firstMine && s.maxHp) kills.push({mob: s.info && s.info.name, rar: s.m.rar, fightS: +((t - s.firstMine) / 1000).toFixed(2), share: +s.mine.toFixed(3),
+    if(s.firstMine && s.maxHp) kills.push({mob: s.info && s.info.name, rar: s.m.rar, fightS: +((t - s.firstMine) / 1000).toFixed(2), share: +s.mine.toFixed(3),
       players: [...s.by.keys()].filter(o => o !== '?').length, avg: Math.round(s.mine * s.maxHp / Math.max(.25, (t - s.firstMine) / 1000)), at: t,
       calc: calc && calc.dps && s.info && calc.reqMob === s.info.name && calc.reqRar === s.m.rar ? Math.round(calc.dps) : null, solo: s.by.size === 1}); }
   // exact kill numbers: damage numbers can arrive a frame after the mob is gone, so the kill is updated as they come
@@ -419,14 +419,17 @@
     popSeen = now; popLive = true;
   }
   function update(snap, t){
+    if(kills.length>60)kills.splice(0,kills.length-60);
     const seen = new Set(), meAddr = snap.me;
     for (const m of snap.mobs){
       const key = m.id + ':' + m.addr; seen.add(key);
       let s = track.get(key);
       const info = mobInfo(m.type);
+      if(s && (s.m.type!==m.type || s.m.rar!==m.rar || (s.deadAt && m.hp>0))) s=null;
       if (!s){ s = {first: t, startHp: m.hp, last: m.hp, by: new Map(), hits: [], exHits: [], ex: 0, firstEx: 0, lastHit: 0, recent: [], recentAt: 0, info,
         maxHp: info && info.hp && m.rar !== null ? info.hp[m.rar] : null}; track.set(key, s); }
-      s.m = m; s.t = t; if (m.hp <= 0) markDead(s, t); else s.deadAt = 0;
+      s.m = m; s.t = t;
+      for(const [owner,c] of s.by) if(t-c.last>RESET_MS) s.by.delete(owner);
       // who is touching it now
       const reach = m.r + 45, touching = new Set();
       for (const p of snap.petals) if (Math.hypot(p.x - m.x, p.y - m.y) <= reach) touching.add(p.owner);
@@ -442,29 +445,31 @@
           if (o === meAddr){ s.hits.push([t, drop / who.length]); s.lastHit = t; if (!s.firstMine) s.firstMine = t; s.mine = (s.mine || 0) + drop / who.length; }
         }
       }
-      // 60 s without damage resets a contribution
-      for (const [o, c] of s.by) if (t - c.last > RESET_MS) s.by.delete(o);
+      // Record the killing blow before taking the summary snapshot.
+      if(m.hp<=0)markDead(s,t);
       s.last = m.hp;
-      s.hits = s.hits.filter(h => t - h[0] <= WINDOW); s.exHits = s.exHits.filter(h => t - h[0] <= WINDOW);
+      s.hits = s.hits.filter(h => (s.deadAt || t) - h[0] <= WINDOW); s.exHits = s.exHits.filter(h => (s.deadAt || t) - h[0] <= WINDOW);
     }
     // A killing hit often removes the mob before its health reads 0: if a mob you were hitting vanishes up close, count it as killed
     // and credit its last health to whoever touched it last.
     for (const [k, s] of track){ if (seen.has(k)) continue;
-      if (!s.deadAt && s.last > 0 && t - s.recentAt < 1000 && snap.player && Math.hypot(snap.player.x - s.m.x, snap.player.y - s.m.y) < 1200){
+      if (!s.deadAt && s.last > 0 && s.recent.length && t - s.t >= 120 && t - s.recentAt < 1000 && snap.player && Math.hypot(snap.player.x - s.m.x, snap.player.y - s.m.y) < 1200){
         const who = s.recent.length ? s.recent : ['?'];
         for (const o of who){ const c = s.by.get(o) || {dmg: 0, last: 0}; c.dmg += s.last / who.length; c.last = t; s.by.set(o, c);
-          if (o === meAddr){ s.hits.push([t, s.last / who.length]); s.lastHit = t; s.mine = (s.mine || 0) + s.last / who.length; } }
+          if (o === meAddr){ if (!s.firstMine) s.firstMine=t; s.hits.push([t, s.last / who.length]); s.lastHit = t; s.mine = (s.mine || 0) + s.last / who.length; } }
         s.last = 0; s.m = {...s.m, hp: 0}; markDead(s, t);
       }
       if (t - s.t > 5000) track.delete(k); }
   }
   function stats(s, t, snap){
     // Rate over your recent hits; once the mob is dead, measure up to the kill instead of 'now'.
-    const ex = s.ex > 0, H = ex ? s.exHits : s.hits, end = s.deadAt || t, span = Math.max(500, Math.min(WINDOW, end - (H[0] ? H[0][0] : end)));
-    const got = H.reduce((a, h) => a + h[1], 0) / (span / 1000);   // exact: damage per second; else your health fraction per second
+    // exact (from the damage numbers) when there are any for this mob, else estimated from its health bar
+    const ex = s.ex > 0, first = ex ? s.firstEx : s.firstMine, H = ex ? s.exHits : s.hits;
+    const end = s.deadAt || t, span = Math.max(500, Math.min(WINDOW, end - (first || end)));
+    const got = H.reduce((a,h)=>a+(end-h[0]<=WINDOW?h[1]:0),0) / (span / 1000);   // exact: damage per second; else your health fraction per second
     const dps = ex ? got : s.maxHp ? got * s.maxHp : null, rate = ex ? (s.maxHp ? got / s.maxHp : 0) : got;
     // Whole-fight average: everything you dealt / time from your first hit to the kill (or now).
-    const first = ex ? s.firstEx : s.firstMine, fightS = first ? Math.max(.25, ((s.deadAt || t) - first) / 1000) : 0;
+    const fightS = first ? Math.max(.25, ((s.deadAt || t) - first) / 1000) : 0;
     const avg = ex && fightS ? s.ex / fightS : s.maxHp && fightS ? (s.mine || 0) * s.maxHp / fightS : null;
     const r = s.m.rar !== null ? s.m.rar : 0, lp = lootPct(r) / 100, n = topN(r);
     const list = [...s.by].filter(([o]) => o !== '?').sort((a, b) => b[1].dmg - a[1].dmg);
@@ -477,7 +482,7 @@
     // total damage from everyone, to estimate kill time
     const kill = (s.allRate || rate) > 0 ? s.m.hp / Math.max(rate, s.allRate || 0) : Infinity;
     return {rate, dps, avg, fightS, lp, n, share, rank, players: list.length, freeloot, inTop, enough, lootable: enough && inTop && dist <= LOOT_RANGE,
-      dist, toLoot, kill, list, sure: s.startHp >= 0.999, ex, dealt: s.ex};
+      dist, toLoot, kill, list, sure: s.startHp >= 0.999, ex, dealt: s.ex, need: s.maxHp ? Math.max(0, lp * s.maxHp - share * s.maxHp) : null};
   }
   // everyone's damage rate on a mob (for kill time)
   function allRates(t){ for (const s of track.values()){ if (!s.prev){ s.prev = [[t, s.m.hp]]; continue; }
@@ -487,117 +492,199 @@
   // ---- Calculator engine: the real FlorrDpsCal running in a hidden sandboxed frame ----
   let engine = null, talents = null, engineReady = false, reqId = 0, calcKey = '', calc = null, pending = false, reqMeta = null, sentAt = 0;
   function startEngine(){
-    const base = document.documentElement.dataset.fllBase; if (!base || engine) return;
+    const base = document.documentElement.dataset.fllBase; if (!base || engine || !/^chrome-extension:\/\/[a-p]{32}\/$/.test(base)) return;
     engine = document.createElement('iframe'); engine.src = base + 'engine.html?debug';
-    engine.style.cssText = 'position:fixed;width:1px;height:1px;left:-10px;top:-10px;border:0;opacity:0;pointer-events:none';
-    document.body.append(engine);
-    addEventListener('message', e => {
-      const d = e.data; if (!d || d.fll !== 1 || e.source !== engine.contentWindow) return;
-      if (d.ready){ engineReady = true; calcKey = ''; return; }
-      if (d.id === reqId){ calc = Object.assign(d, reqMeta); pending = false; }
-    });
+    engine.tabIndex=-1;engine.setAttribute('aria-hidden','true');engine.style.cssText = 'position:fixed;width:1px;height:1px;left:-10px;top:-10px;border:0;opacity:0;pointer-events:none';
+
+    if(!listening)addEventListener('message', e => {
+      const d = e.data; if (!d || d.fll !== 1 || !engine || e.source !== engine.contentWindow) return;
+      if(d.ready){engineReady=true;invalidate();return}
+      if (pending && d.id === reqId){ calc = Object.assign(d, reqMeta); pending = false; }
+    },{signal:life.signal});
+    listening=true;document.body.append(engine);
   }
+  function invalidate(){reqId++;calc=null;calcKey='';pending=false}
   function askEngine(slots, mob, rar){
-    if (!engineReady || !slots) return;
-    if (pending && performance.now() - sentAt > 3000) pending = false;   // engine didn't answer: ask again
-    const key = JSON.stringify([slots, mob, rar, talents]); if (key === calcKey || pending) return;
+    if(!slots){if(calcKey)invalidate();return}
+    if(!engineReady)return;
+    const key=JSON.stringify([slots,mob,rar,talents]);
+    if(key===calcKey && (calc&&!calc.err || performance.now()-sentAt<3000))return;
+    calc=null;
     calcKey = key; pending = true; sentAt = performance.now(); reqId++; reqMeta = {reqMob: mob, reqRar: rar};
     engine.contentWindow.postMessage({fll: 1, id: reqId, slots, mob, rar, ...(talents ? {lvl: talents.lvl, tal: talents.tal} : {})}, '*');
   }
 
   // ---- Overlay ----
-  const cv = document.createElement('canvas');
-  cv.style.cssText = 'position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;z-index:2147483646';
+  // Presentation is isolated from the game's styles. Only the header captures input.
+  const cv = document.createElement('canvas'), ctx = cv.getContext('2d');
+  cv.style.cssText='position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:2147483646';
   const hud = document.createElement('div');
-  hud.style.cssText = 'position:fixed;right:14px;bottom:14px;z-index:2147483647;min-width:170px;max-width:320px;padding:10px 14px 11px;border-radius:12px;' +
-    'background:rgba(16,18,24,.78);border:1px solid rgba(255,255,255,.08);box-shadow:0 4px 18px rgba(0,0,0,.35);color:#fff;' +
-    'font:12px/1.35 system-ui,-apple-system,"Segoe UI",sans-serif;user-select:none;pointer-events:none';
-  hud.innerHTML = '<div style="display:flex;align-items:center;gap:6px;font-size:11px;letter-spacing:.04em;text-transform:uppercase;opacity:.6">' +
-    '<span data-fll="dot" style="width:7px;height:7px;border-radius:50%;background:#888"></span>FlorrDpsCal Live</div>' +
-    '<div data-fll="big" style="font-size:24px;font-weight:700;margin-top:3px;letter-spacing:-.01em">—</div>' +
-    '<div data-fll="sub" style="opacity:.72"></div>' +
-    '<div data-fll="kill" style="display:none;margin-top:7px;padding-top:6px;border-top:1px solid rgba(255,255,255,.1)">' +
-    '<div data-fll="kt" style="font-size:11px;opacity:.6"></div><div data-fll="kv" style="font-weight:600"></div></div>';
-  const $ = n => hud.querySelector('[data-fll=' + n + ']');
-  function setHud(dot, big, sub){ $('dot').style.background = dot; $('big').textContent = big; $('sub').textContent = sub; }
-  const ctx = cv.getContext('2d');
-  const fmt = n => n >= 1e9 ? (n / 1e9).toFixed(2) + 'b' : n >= 1e6 ? (n / 1e6).toFixed(2) + 'm' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : Math.round(n) + '';
-  const ft = s => !isFinite(s) ? '—' : s < 60 ? s.toFixed(1) + 's' : Math.floor(s / 60) + 'm ' + Math.round(s % 60) + 's';
-  const RC = ['#7eef6d','#ffe65d','#7d82ff','#b067ff','#ff5a5a','#1fdbde','#ff2b75','#2bffa3','#c9a4ff','#ffffff'];
-  const FONT = (w, px) => w + ' ' + px + 'px system-ui,-apple-system,"Segoe UI",sans-serif';
-  const PAD = 10, GAP = 3;
-  // A label card: rows of [text, color, size, weight]. measure() gives its size, card() draws it centred on x.
-  const BAR = 6, BAR_W = 130;
-  function measure(rows){ let w = 0, h = PAD * 2 - GAP;
-    for (const r of rows){ if (r.bar !== undefined){ w = Math.max(w, BAR_W); h += BAR + GAP + 2; continue; } ctx.font = FONT(r[3] || 500, r[2] || 12); w = Math.max(w, ctx.measureText(r[0]).width); h += (r[2] || 12) + 4 + GAP; }
-    return {w: w + PAD * 2, h}; }
-  function card(x, y, rows, w, h){
-    ctx.fillStyle = 'rgba(16,18,24,.5)'; ctx.strokeStyle = 'rgba(255,255,255,.08)'; ctx.lineWidth = 1;
-    ctx.beginPath(); ctx.roundRect(x - w / 2, y, w, h, 10); ctx.fill(); ctx.stroke();
-    let yy = y + PAD; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
-    for (const r of rows){
-      if (r.bar !== undefined){ const bw = w - PAD * 2, f = Math.max(0, Math.min(1, r.bar)) || 0; yy += 1;
-        ctx.fillStyle = 'rgba(255,255,255,.15)'; ctx.beginPath(); ctx.roundRect(x - bw / 2, yy, bw, BAR, BAR / 2); ctx.fill();
-        if (f > 0){ ctx.fillStyle = r.color; ctx.beginPath(); ctx.roundRect(x - bw / 2, yy, Math.max(BAR, bw * f), BAR, BAR / 2); ctx.fill(); }
-        yy += BAR + GAP + 1; continue; }
-      ctx.font = FONT(r[3] || 500, r[2] || 12); ctx.fillStyle = r[1] || '#fff'; ctx.shadowColor = 'rgba(0,0,0,.55)'; ctx.shadowBlur = 3;
-      ctx.fillText(r[0], x, yy); ctx.shadowBlur = 0; yy += (r[2] || 12) + 4 + GAP; }
+  hud.style.cssText='all:initial;position:fixed;right:16px;bottom:16px;z-index:2147483647;pointer-events:none';
+  const root = hud.attachShadow({mode:'open'});
+  const words={
+    live:['Live DPS','实时秒伤','DPS real','Текущий DPS'],model:['Calc DPS','计算秒伤','DPS teórico','Расчёт DPS'],
+    mode:['Change labels','切换标签','Cambiar etiquetas','Вид меток'],drag:['Drag to move','拖动面板','Arrastra para mover','Перетащить'],
+    mini:['Collapse or expand','收起或展开','Contraer o ampliar','Свернуть или развернуть'],
+    full:['Detailed','详细','Detalles','Подробно'],lite:['Compact','精简','Compacto','Кратко'],off:['Hidden','隐藏','Ocultas','Скрыто'],
+    idle:['Ready','就绪','Listo','Готово'],
+    need:['{0} more damage to loot','还需 {0} 伤害才能掉落','Faltan {0} de daño para el botín','Ещё {0} урона до лута'],
+    dealt:['You dealt {0}','你造成 {0}','Hiciste {0}','Вы нанесли {0}'],retry:['Reconnecting…','重新连接中…','Reconectando…','Переподключение…']
+  };
+  Object.assign(TX,words);
+  const prefKey='florrDpsLive.display.05';
+  let prefs={mode:0,mini:false};
+  try{const p=JSON.parse(localStorage.getItem(prefKey));if(p){
+    prefs.mode=[0,1,2].includes(p.mode)?p.mode:0;prefs.mini=p.mini===true;
+    if(Number.isFinite(p.x)&&Number.isFinite(p.y)){prefs.x=p.x;prefs.y=p.y}
+  }}catch{}
+  const persist=()=>{try{localStorage.setItem(prefKey,JSON.stringify(prefs))}catch{}};
+  root.innerHTML=`<style>
+    *{box-sizing:border-box}
+    section{font:500 12px/1.35 system-ui,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums;width:min(252px,96vw);background:#0c191df2;color:#edf9f6;border:1px solid #b3efdf38;border-radius:15px;box-shadow:0 6px 24px #00131140;overflow:hidden;user-select:none}
+    header{display:flex;align-items:center;gap:6px;padding:8px 10px 7px 13px;pointer-events:auto;touch-action:none;cursor:grab}
+    header:active{cursor:grabbing}i{width:7px;height:7px;border-radius:50%;background:#90a8aa}
+    strong{font-size:11px;letter-spacing:.04em;flex:1;white-space:nowrap}
+    button{background:#d0ffec0e;border:1px solid #cdfae519;color:#ceeee4;cursor:pointer;border-radius:7px;font:600 10px system-ui;min-height:24px;padding:2px 7px}
+    button:hover,button:focus-visible{background:#28564c;color:white}
+    #mini{font-size:15px;width:25px;padding:0}main{padding:2px 13px 12px}
+    #sub{color:#d0deda;overflow-wrap:anywhere;font-size:12px}
+    article{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:10px 0 0}
+    article div+div{border-left:1px solid #ffffff22;padding-left:12px}
+    small,#kt{display:block;color:#a7bdbb;font-size:11px}b{display:block;font-size:22px;letter-spacing:-.04em;line-height:1.3}
+    #live{color:#84f2c2}#big{color:#c7c3ff}
+    footer,#kill{margin-top:9px;padding-top:8px;border-top:1px solid #ffffff1c}
+    #details{display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap;font-size:11px}
+    #bar{height:4px;border-radius:3px;background:#ffffff20;margin:7px 0}
+    #fill{height:100%;border-radius:3px;transition:width .15s}#loot,#kv{font-weight:600;font-size:12px}
+    .small main,.small #mode,#short{display:none}.small #short{display:block;color:#88f3c9;font-size:12px}
+    .small{width:min(219px,96vw)}[hidden]{display:none!important}
+  </style>
+  <section><header><i></i><strong>FlorrDpsCal</strong><span id="short"></span><button id="mode"></button><button id="mini"></button></header>
+  <main><div id="sub"></div><article><div><small>${tr('live')} ≈</small><b id="live">—</b></div><div><small>${tr('model')}</small><b id="big">—</b></div></article>
+  <footer hidden><div id="details"><span id="share"></span><span id="rank"></span></div><div id="bar"><div id="fill"></div></div><div id="loot"></div></footer>
+  <div id="kill" hidden><div id="kt"></div><div id="kv"></div></div></main></section>`;
+  const $=n=>root.getElementById(n), panel=root.querySelector('section'), header=root.querySelector('header'), foot=root.querySelector('footer');
+  const txt=(n,v)=>{if($(n).textContent!==v)$(n).textContent=v};
+  const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
+  function position(){
+    if(prefs.x==null)return;
+    hud.style.right=hud.style.bottom='auto';
+    hud.style.left=clamp(prefs.x,0,innerWidth-panel.offsetWidth)+'px';
+    hud.style.top=clamp(prefs.y,0,innerHeight-panel.offsetHeight)+'px';
   }
-  // 'Mythic Soldier Ant', '神话兵蚁'; Spanish and Russian put the rarity in brackets so it needn't agree with the name's gender
-  const mobLabel = (rar, info, type) => { const n = info ? mobName(info.name) : type || tr('mob'); if (rar === null || rar === undefined) return n;
-    return LANG === 'zh' ? rarName(rar) + n : LANG === 'en' ? rarName(rar) + ' ' + n : n + ' (' + rarName(rar) + ')'; };
-  function draw(snap, t){
-    const W = innerWidth, H = innerHeight, dpr = devicePixelRatio || 1;
-    if (cv.width !== W * dpr || cv.height !== H * dpr){ cv.width = W * dpr; cv.height = H * dpr; }
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H);
-    if (!snap || !snap.player) return;
-    // Camera: the game's own view centre and width in world units when it can be read (the zoom changes as you play);
-    // else your flower at the centre with the scale checked against the game on 11 Dec 2026.
-    const cam = reader && reader.camera(), k = cam ? W / cam.vw : Math.max(W / 1920, H / 1080), cx = cam ? cam.x : snap.player.x, cy = cam ? cam.y : snap.player.y;
-    const pct = v => (v * 100).toFixed(v < .1 ? 1 : 0) + '%';
-    const cards = [];
-    for (const s of track.values()){
-      // a mob you hit keeps its card until it dies (a dummy never dies: 6 s after your last hit)
-      if (!s.lastHit || (t - s.t > 300 && !s.deadAt) || (s.deadAt && t - s.deadAt > 2000) || (s.m.type === 'dummy' && t - s.lastHit > 6000)) continue;
-      const m = s.m, st = stats(s, t, snap), x = W / 2 + (m.x - cx) * k,
-        // below the game's own label under the mob (name, health bar, rarity: about a third of the radius, at least 45 units; a dummy adds 3 lines of stats)
-        y = H / 2 + (m.y - cy + m.r + Math.max(45, m.r * .33) + (m.type === 'dummy' ? 60 : 0)) * k + 4;
-      if (x < -150 || x > W + 150 || y < -150 || y > H + 150) continue;
-      const live = s.deadAt ? st.avg : st.dps;
-      const calcOk = calc && calc.dps && s.info && calc.reqMob === s.info.name && calc.reqRar === m.rar;
-      const rows = [[mobLabel(m.rar, s.info, m.type), m.rar !== null ? RC[m.rar] : '#ccc', 12, 600],
-        [live !== null ? (st.ex ? '' : '~') + fmt(live) + ' DPS' : (st.rate * 100).toFixed(1) + '%/s', '#fff', 20, 700]];
-      if (calcOk) rows.push([tr('calc') + ' ' + fmt(calc.dps) + (live ? ' · ' + Math.round(live / calc.dps * 100) + '%' : ''), '#b9b2ff', 11, 500]);
-      if (m.type === 'dummy'){ if (st.ex) rows.push([tr('dealt', fmt(st.dealt)), '#e6e6e6', 12, 500]); cards.push({x, y, rows, ...measure(rows)}); continue; }
-      rows.push([tr('you') + ' ' + pct(st.share) + (st.players > 1 ? ' · ' + tr('rank', st.rank, st.players) : ''), '#e6e6e6', 12, 500]);
-      // damage still needed for loot, with a bar (exact when the damage numbers are read)
-      if (s.maxHp && !st.enough){ const need = Math.max(0, st.lp * s.maxHp - st.share * s.maxHp);
-        rows.push([tr('need', fmt(need)) + (isFinite(st.toLoot) ? ' · ' + ft(st.toLoot) : ''), '#ffc861', 12, 600]); rows.push({bar: st.share / st.lp, color: '#ffc861'}); }
-      else if (s.maxHp) rows.push({bar: 1, color: st.lootable ? '#6ff08c' : '#ffc861'});
-      if (st.lootable) rows.push([tr(st.freeloot && st.players > 1 ? 'freeloot' : 'lootable'), '#6ff08c', 12, 600]);
-      else if (st.enough || !s.maxHp) rows.push([!st.enough ? tr('lootIn', ft(st.toLoot)) : !st.inTop ? tr('notTop', st.n) : tr('tooFar'), '#ffc861', 12, 600]);
-      if (st.players > 1){
-        const others = st.list.filter(([o]) => o !== snap.me).slice(0, 3).map(([, c]) => pct(c.dmg));
-        if (others.length) rows.push([tr('others') + ' ' + others.join(' · '), '#9a9a9a', 11, 500]);
+  const observer=new ResizeObserver(position);observer.observe(panel);
+  const events={signal:life.signal};
+  addEventListener('resize',position,events);
+  function refresh(){
+    panel.classList.toggle('small',prefs.mini);
+    txt('mode',tr(['full','lite','off'][prefs.mode]));txt('mini',prefs.mini?'+':'−');
+    $('mini').setAttribute('aria-expanded',String(!prefs.mini));position();
+  }
+  header.title=tr('drag');$('mode').title=tr('mode');$('mini').title=tr('mini');
+  $('mode').onclick=()=>{prefs.mode=(prefs.mode+1)%3;refresh();persist()};
+  $('mini').onclick=()=>{prefs.mini=!prefs.mini;refresh();persist()};
+  let drag=null;
+  header.onpointerdown=e=>{
+    if(e.button!==0||e.target.closest('button'))return;
+    const r=panel.getBoundingClientRect();drag=[e.clientX-r.left,e.clientY-r.top];
+    header.setPointerCapture(e.pointerId);
+  };
+  header.onpointermove=e=>{if(drag){prefs.x=e.clientX-drag[0];prefs.y=e.clientY-drag[1];position()}};
+  header.onlostpointercapture=()=>{drag=null;persist()};
+  header.ondblclick=e=>{if(!e.target.closest('button')){delete prefs.x;delete prefs.y;Object.assign(hud.style,{top:'auto',left:'auto',bottom:'16px',right:'16px'});persist()}};
+  refresh();
+  let showingTarget=false;
+  function setHud(dot,big,sub){
+    root.querySelector('i').style.background=dot;txt('big',big.replace(/ DPS$/,''));txt('sub',sub);
+    if(!showingTarget){txt('live','—');txt('short',big==='—'||big==='…'?big:tr('calc')+' '+big.replace(/ DPS$/,''));
+    foot.hidden=true;}
+  }
+  const fmt=n=>!Number.isFinite(n)?'—':n>=1e9?(n/1e9).toFixed(2)+'b':n>=1e6?(n/1e6).toFixed(2)+'m':n>=1e3?(n/1e3).toFixed(1)+'k':String(Math.round(n));
+  const ft=s=>!Number.isFinite(s)?'—':s<59.95?s.toFixed(1)+'s':Math.floor(Math.round(s)/60)+'m '+Math.round(s)%60+'s';
+  const pct=v=>(v*100).toFixed(v<.1?1:0)+'%';
+  const RC=['#9bf695','#ffec89','#aeb7ff','#d4a3ff','#ff9288','#74edea','#ff83ab','#72ffbe','#d3baff','#fff'];
+  const mobLabel=(r,info,type)=>{
+    const n=info?mobName(info.name):type||tr('mob');
+    return r==null?n:LANG==='zh'?rarName(r)+n:LANG==='en'?rarName(r)+' '+n:n+' ('+rarName(r)+')';
+  };
+  const active=(s,t)=>s.lastHit&&t-s.lastHit<=6000&&!s.deadAt&&t-s.t<=300;
+  const shown=(s,t)=>s.lastHit&&!s.deadAt&&t-s.t<=300&&(s.m.type!=='dummy'||t-s.lastHit<=6000);
+  const lootText=st=>st.lootable?tr(st.freeloot&&st.players>1?'freeloot':'lootable'):!st.enough?(st.need!=null?tr('need',fmt(st.need))+(Number.isFinite(st.toLoot)?'  ·  '+ft(st.toLoot):''):tr('lootIn',ft(st.toLoot))):!st.inTop?tr('notTop',st.n):tr('tooFar');
+  function displayTarget(tgt,snap,t){
+    if(!tgt||!snap.player)return;
+    const st=stats(tgt,t,snap),v=st.dps==null?pct(st.rate)+'/s':fmt(st.dps);
+    txt('live',v);txt('short',(st.ex?'':'≈ ')+v+(st.dps==null?'':' DPS'));
+    foot.hidden=false;
+    txt('share',tr('you')+' '+pct(st.share)+' / '+pct(st.lp));
+    txt('rank',st.rank?tr('rank',st.rank,st.players):'—');
+    const accent=st.lootable?'#84f2c2':'#ffd182';
+    $('fill').style.width=clamp(st.share/st.lp*100,0,100)+'%';
+    $('fill').style.background=$('loot').style.color=accent;
+    txt('loot',(st.ex?'':'≈ ')+lootText(st)+'  ·  '+tr('diesIn',ft(st.kill)));
+  }
+  const FONT=(w,px)=>w+' '+px+'px system-ui,"Segoe UI",sans-serif';
+  function card(c){
+    const {x,y,w,h,rows}=c;
+    ctx.beginPath();ctx.roundRect(x,y,w,h,10);ctx.fillStyle='#0b191e80';ctx.fill();
+    ctx.strokeStyle='#dcfff02e';ctx.lineWidth=1;ctx.stroke();
+    ctx.textAlign='left';ctx.textBaseline='middle';
+    let dy=y+7;
+    for(const [label,color,size,height] of rows){
+      ctx.font=FONT(size>12?700:550,size);ctx.fillStyle=color;ctx.shadowColor='#000a';ctx.shadowBlur=3;ctx.fillText(label,x+10,dy+height/2,w-20);ctx.shadowBlur=0;dy+=height;
+    }
+    if(c.progress==null)return;
+    ctx.fillStyle='#ffffff29';ctx.fillRect(x+10,y+h-8,w-20,4);
+    ctx.fillStyle=c.accent;ctx.fillRect(x+10,y+h-8,(w-20)*c.progress,4);
+  }
+  let dirty=false;
+  function draw(snap,t){
+    const W=innerWidth,H=innerHeight,dpr=Math.min(devicePixelRatio||1,2);
+    if(!snap?.player||prefs.mode===2||!W||!H){if(dirty){ctx.resetTransform();ctx.clearRect(0,0,cv.width,cv.height)}dirty=false;return}
+    if(!dirty && ![...track.values()].some(s=>shown(s,t)||s.deadAt&&s.lastHit&&t-s.deadAt<1200))return;
+    const width=Math.round(W*dpr),height=Math.round(H*dpr);
+    if(cv.width!==width||cv.height!==height){cv.width=width;cv.height=height}
+    ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,W,H);dirty=true;
+    // the game's own view centre and width in world units when it can be read (the zoom changes as you play), else your flower and the 11 Dec scale
+    const cam=reader&&reader.camera(),k=cam?W/cam.vw:Math.max(W/1920,H/1080),vx=cam?cam.x:snap.player.x,vy=cam?cam.y:snap.player.y,risk=panel.getBoundingClientRect();
+    const placed=[{x:risk.left,y:risk.top,w:risk.width,h:risk.height}];
+    const list=[...track.values()].filter(s=>shown(s,t)||s.deadAt&&s.lastHit&&t-s.deadAt<1200)
+      .sort((a,b)=>Number(!!a.deadAt)-Number(!!b.deadAt)||b.lastHit-a.lastHit);
+    if(!list.length){dirty=false;return}
+    for(const s of list){
+      if(placed.length>5)break;
+      const m=s.m,cx=W/2+(m.x-vx)*k,cy=H/2+(m.y-vy)*k,dummy=m.type==='dummy';
+      if(cx<0||cx>W||cy<0||cy>H)continue;
+      const st=stats(s,t,snap),live=s.deadAt?st.avg:st.dps,accent=st.lootable?'#84f2c2':'#ffd182';
+      const val=live==null?pct(st.rate)+'/s':fmt(live)+' DPS',approx=st.ex?'':'≈ ';
+      const compact=prefs.mode===1||placed.length>1;
+      const rows=[[mobLabel(m.rar,s.info,m.type),RC[m.rar]||'#ebf5f2',11,16],
+        [approx+val+(dummy?'':'  ·  '+pct(st.share)),'#fff',compact?13:16,compact?19:23]];
+      if(!compact&&!s.deadAt){
+        if(calc?.dps>0&&s.info&&calc.reqMob===s.info.name&&calc.reqRar===m.rar)
+          rows.push([tr('calc')+' '+fmt(calc.dps)+(live!=null?'  ·  '+Math.round(live/calc.dps*100)+'%':''),'#c7c3ff',11,16]);
+        if(dummy){if(st.ex)rows.push([tr('dealt',fmt(st.dealt)),'#bfd1d2',11,16])}
+        else{if(st.players>1)rows.push([tr('rank',st.rank,st.players)+'  ·  '+tr('others')+' '+st.list.filter(([o])=>o!==snap.me).slice(0,3).map(([,v])=>pct(v.dmg)).join(' / '),'#bfd1d2',11,16]);
+        rows.push([tr('diesIn',ft(st.kill))+(st.sure?'':' · '+tr('estimate')),'#bfd1d2',11,16]);}
       }
-      rows.push([s.deadAt ? (st.fightS ? tr('killedIn', st.fightS.toFixed(1) + 's') : tr('killed')) : tr('diesIn', ft(st.kill)) + (st.sure ? '' : ' · ' + tr('estimate')), s.deadAt ? '#ff8f8f' : '#9a9a9a', 11, 500]);
-      cards.push({x, y, rows, ...measure(rows)});
-    }
-    // Mobs close together: push lower cards down until none overlap.
-    cards.sort((a, b) => a.y - b.y);
-    const placed = [];
-    for (const c of cards){
-      for (let moved = true, n = 0; moved && n < 20; n++){ moved = false;
-        for (const p of placed) if (Math.abs(c.x - p.x) < (c.w + p.w) / 2 + 4 && c.y < p.y + p.h + 4 && c.y + c.h > p.y - 4){ c.y = p.y + p.h + 6; moved = true; } }
-      placed.push(c); card(c.x, c.y, c.rows, c.w, c.h);
+      if(!dummy)rows.push([s.deadAt?tr('killedIn',ft(st.fightS)):lootText(st),s.deadAt?'#ffb3a8':accent,11,17]);
+      let w=135,h=18;
+      for(const [label,,size,height] of rows){ctx.font=FONT(size>12?700:550,size);w=Math.max(w,Math.ceil(ctx.measureText(label).width)+23);h+=height}
+      w=Math.min(w,270,W-12);if(w<60||h>H-12)continue;
+      const x=clamp(cx-w/2,6,W-w-6),r=(m.r+Math.max(45,m.r*.33)+(dummy?60:0))*k+4;
+      const options=[cy+r,cy-m.r*k-10-h,...placed.flatMap(p=>[p.y+p.h+6,p.y-h-6])];
+      const y=options.map(v=>clamp(v,6,H-h-6)).find(v=>Math.abs(v+h/2-cy)<r+h/2+145&&
+        !placed.some(p=>x<p.x+p.w+5&&x+w+5>p.x&&v<p.y+p.h+5&&v+h+5>p.y));
+      if(y==null)continue;
+      const c={x,y,w,h,rows,accent,progress:dummy||!s.maxHp?null:clamp(st.share/st.lp,0,1)};placed.push(c);card(c);
     }
   }
+
   // Last kill: your average DPS over the whole fight, and how close it came to the calculated DPS for that mob.
   function showKill(t){
     let kl = null; for (let i = kills.length - 1; i >= 0 && !kl; i--) if (kills[i].fightS >= 1 && kills[i].avg) kl = kills[i];
     const box = $('kill');
-    if (!kl || t - kl.at > 10000 || !kl.avg){ box.style.display = 'none'; return; }
-    box.style.display = '';
+    if (!kl || t - kl.at > 10000 || !kl.avg){ box.hidden=true; return; }
+    box.hidden=false;
     $('kt').textContent = tr('lastKill') + ' · ' + mobLabel(kl.rar, kl.mob ? {name: kl.mob} : null);
     $('kv').textContent = fmt(kl.avg) + ' DPS' + (kl.calc ? ' · ' + tr('ofCalc', Math.round(kl.avg / kl.calc * 100) + '%') : '') + ' · ' + kl.fightS.toFixed(1) + 's';
   }
@@ -672,33 +759,52 @@
       const levelOk = pp ? lvl => { for (let k = 12; k < 64; k += 2) if (reader.d.getUint16(pp + k, true) === lvl) return true; return false; } : null;
       const a = levelOk && Find.talents(buf, levelOk); if (a) L = {...L, talentLoaded: a, level: a - 156, talentBits: a - 7120}; }
   }
+  let session=null,lastFrame=-Infinity;
+  function resetFight(){
+    track.clear();kills.length=0;talents=null;session=null;invalidate();
+  }
   function loop(){
     if (stopped) return;
     const t = performance.now(); let snap = null;
+
     try {
-      if (!reader && !connect(t)){ setHud(status === 'waiting' ? '#888' : status === 'adapting' ? '#6fb6ff' : '#ff6b6b', '—', tr(status, errMsg)); draw(null, t); return requestAnimationFrame(loop); }
-      snap = reader.sample(); talents = reader.talents() || talents;
+      if (!reader && !connect(t)){ showingTarget=false;$('kill').hidden=true;setHud(status === 'waiting' ? '#888' : status === 'adapting' ? '#6fb6ff' : '#ff6b6b', '—', tr(status, errMsg)); draw(null, t); return requestAnimationFrame(loop); }
+      snap = reader.sample();
+      // the game's camera (view centre and zoom): needed to place the cards and to tell which flower is you
+      if (snap && snap.players.length && !reader.camera() && t - lastCam > 2000){ lastCam = t; const cvs = document.getElementById('canvas'); if (cvs){ camAddr = Find.camera(reader.mem.buffer, cvs.width, cvs.height, snap.player || snap.players[0]); if (camAddr) snap = reader.sample(); } }
+      if(session!==null && (!snap?.player||session!==snap.me))resetFight();
+      if(snap?.player){session=snap.me; talents=reader.talents()||talents}
       adaptMore(snap, t);
-      if (snap && snap.players.length && !reader.camera() && t - lastCam > 2000){ lastCam = t; const cvs = document.getElementById('canvas'); if (cvs) camAddr = Find.camera(reader.mem.buffer, cvs.width, cvs.height, snap.player || snap.players[0]); }
-      if (snap){ update(snap, t); exact(t); allRates(t);
-        let tgt = null; for (const s of track.values()) if (s.lastHit && (!tgt || s.lastHit > tgt.lastHit)) tgt = s;
+      if (snap?.player){ update(snap, t); exact(t); allRates(t);
+        if(t-lastFrame<16)return requestAnimationFrame(loop);
+        lastFrame=t;
+        let tgt = null; for (const s of track.values()) if (active(s,t) && (!tgt || s.lastHit > tgt.lastHit)) tgt = s;
         // Dummies never lose health, so they never become the target: when one is close, use its rarity.
         let dum = null; if (!tgt && snap.player) for (const m of snap.mobs) if (m.type === 'dummy' && m.rar !== null){ const d = Math.hypot(m.x - snap.player.x, m.y - snap.player.y); if (d < 1000 && (!dum || d < dum.d)) dum = {d, rar: m.rar}; }
         const lo = reader.loadout(), mob = tgt && tgt.info ? tgt.info.name : 'Target Dummy', rar = tgt && tgt.m.rar !== null ? tgt.m.rar : dum ? dum.rar : 7;
-        askEngine(lo, mob, rar);
-        if (!snap.player) setHud('#888', '—', tr('noGame'));
-        else if (!engineReady) setHud('#6fb6ff', '…', tr('loading'));
+        showingTarget=!!tgt;
+        askEngine(tgt&&!tgt.info?null:lo, mob, rar);
+        if(tgt&&!tgt.info)setHud('#ffc861','—',mobLabel(tgt.m.rar,null,tgt.m.type));
+        else if (!engineReady) setHud('#6fb6ff', '…',tr(retries>=4?'calcErr':retries>1?'retry':'loading'));
         else if (!lo) setHud('#ffc861', '—', adapted && !L.loadoutCount ? tr('adapting') : tr('noLoadout'));
         else if (calc && calc.err) setHud('#ff6b6b', '—', tr('calcErr'));
         else if (calc) setHud('#6ff08c', fmt(calc.dps) + ' DPS', tr('vs', mobLabel(calc.reqRar, {name: calc.mob || 'Target Dummy'})) + (talents ? ' · ' + tr('lvl', talents.lvl) : '') +
           (calc.unknown && calc.unknown.length ? ' · ? ' + calc.unknown.join(', ') : ''));
-      } else setHud('#888', '—', tr('noGame'));
-      showKill(t);
-    } catch (e){ status = 'error'; errMsg = e.message; reader = null; console.warn('FlorrDpsCal Live:', e); }
-    draw(snap, t); requestAnimationFrame(loop);
+        else setHud('#6fb6ff','…',tr('loading'));
+        displayTarget(tgt,snap,t);showKill(t);
+      } else {showingTarget=false;$('kill').hidden=true;setHud('#888','—',tr('noGame'))}
+    } catch (e){ status = 'error'; errMsg = e.message; reader = null; resetFight(); snap=null;console.warn('FlorrDpsCal Live:', e); }
+    try {draw(snap,t)} catch(e){if(!stopped)console.warn('Label error:',e)} requestAnimationFrame(loop);
   }
-  const start = () => { document.body.append(cv, hud); startEngine(); requestAnimationFrame(loop); };
-  document.body ? start() : addEventListener('DOMContentLoaded', start);
+  let retries=0,listening=false;
+  function boot(){
+    if(stopped||engineReady)return;
+    if(engine){engine.remove();engine=null}
+    startEngine();
+    if(++retries<4)setTimeout(boot,6000);
+  }
+  const start = () => { document.body.append(cv, hud); boot(); requestAnimationFrame(loop); };
+  document.body ? start() : addEventListener('DOMContentLoaded', start,{once:true,signal:life.signal});
   window.__FLL_DEBUG = () => reader && reader.sample();   // for testing: returns what the overlay sees
   // for testing: run the address finder on the current game and compare with the known layout
   window.__FLL_FIND = () => { const mem = Object.values(window.Module.asm).find(v => v instanceof WebAssembly.Memory), buf = mem.buffer, t0 = performance.now();
@@ -714,5 +820,5 @@
       loadout: reader && reader.loadout(), talents, calc: calc && {dps: calc.dps, mob: calc.mob, unknown: calc.unknown, err: calc.err},
       mobs: snap ? [...track.values()].filter(s => s.lastHit && t - s.lastHit < 15000).map(s => { const st = stats(s, t, snap);
         return {type: s.m.type, name: s.info && s.info.name, rar: s.m.rar, x: s.m.x, y: s.m.y, r: s.m.r, hp: s.m.hp, startHp: s.startHp, maxHp: s.maxHp,
-          dps: st.dps, avg: st.avg, exact: st.ex, dealt: st.dealt, fightS: st.fightS, dead: !!s.deadAt, share: st.share, rank: st.rank, players: st.players, lootable: st.lootable, kill: st.kill, dist: st.dist}; }) : []}; };
+          dps: st.dps, avg: st.avg, exact: st.ex, dealt: st.dealt, need: st.need, fightS: st.fightS, dead: !!s.deadAt, share: st.share, rank: st.rank, players: st.players, lootable: st.lootable, kill: st.kill, dist: st.dist}; }) : []}; };
 })();

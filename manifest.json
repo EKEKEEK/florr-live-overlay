@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "FlorrDpsCal Live",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "Read-only florr.io overlay: exact live DPS, damage needed for loot, loot status and calculated DPS for your equipped petals.",
   "content_scripts": [
     {
