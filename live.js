@@ -4,7 +4,7 @@
 (() => {
   'use strict';
   if (window.__FLL && window.__FLL.stop) window.__FLL.stop(); else if (window.__FLL) return;
-  const life = new AbortController(); let stopped = false; window.__FLL = {stop(){ stopped = true; life.abort(); observer.disconnect(); cv.remove(); hud.remove(); if (engine) engine.remove(); }};
+  let stopped = false; window.__FLL = {stop(){ stopped = true; cv.remove(); hud.remove(); if (engine) engine.remove(); }};
 
   // ---- Memory layout for game build cf6185d2 (found by reading the client) ----
   // Where the tables live changes with every game update; findLayout() below looks for them again by their contents.
@@ -23,9 +23,18 @@
       hpByte:12, mobSummon:12, mobType:13, mobRar:14, petType:12, petRar:13, ctlCount:876, ctlList:884, ctlRec:96},
     // build ecbdece7 (12 Dec 2026): positions are 32-bit, in a 3-slot history (slot 0 is now); radius sits in the position part; summon marker unverified
     ecbdece7: {position:68, petal:80, player:76, size:0, health:84, mob:100, owner:136, posF64:0, posFlag:-1, posX:56, posY:60, radiusIn:'pos', radiusOff:16,
-      hpByte:13, mobSummon:14, mobType:12, mobRar:13, petType:13, petRar:14, ctlCount:344, ctlList:352, ctlRec:140}};
+      hpByte:13, mobSummon:14, mobType:12, mobRar:13, petType:13, petRar:14, ctlCount:344, ctlList:352, ctlRec:140},
+    // build f7110071 (13 Dec 2026): mapped by Find.layout and Find.entities (object table 1440, stride 400); summon marker not known
+    f7110071: {table:1440, stride:400, position:72, petal:76, player:64, size:0, health:80, mob:88, owner:136, posF64:0, posFlag:-1, posX:52, posY:56, radiusIn:'pos', radiusOff:16, posAddR:1,
+      hpByte:13, mobSummon:-1, mobType:12, mobRar:13, petType:12, petRar:13, ctlCount:560, ctlList:568, ctlRec:92}};
+  // Damage numbers: the game keeps the numbers floating on screen in a list (count, capacity, entries) at u32[world + popPtr] + popOff
+  // (popPtr -1: in the world record itself). Each 96-byte entry: +0 handle of the object hit, +4 kind (0 red = hit, 1 purple = poison),
+  // +16 f64 exact damage (hits close together on one object add into one number), +24 f64 time it appeared. Read from the client's code;
+  // checked on 13 Dec 2026: over 10 s the numbers added up to exactly what the Target Dummy's own Total grew by. Other builds: Find.popups().
+  const POPUPS = {f7110071: {popPtr: 1320, popOff: 25348}};
   const layoutFor = h => LAYOUTS[String(h || '').slice(0, 8)] || LAYOUTS[Object.keys(LAYOUTS).pop()];   // unknown build: start from the newest
-  Object.assign(KNOWN, LAYOUTS.cf6185d2);
+  // posAddR: the position read is the object's top-left corner, so its radius is added to get the centre (f7110071; seen against the screen)
+  Object.assign(KNOWN, LAYOUTS.cf6185d2, {popPtr: 0, popOff: 0, posAddR: 0});
   let L = KNOWN, adapted = false, layoutName = 'cf6185d2';
 
   // ---- Language: follows the game's language setting ----
@@ -46,6 +55,8 @@
     calcErr:['calculator error','计算器出错','error de la calculadora','ошибка калькулятора'], waiting:['waiting for the game…','等待游戏…','esperando al juego…','ожидание игры…'],
     adapting:['adapting to the game update…','正在适配游戏更新…','adaptándose a la actualización…','подстраиваемся под обновление…'],
     needsUpdate:['game updated: needs a new version','游戏已更新：需要新版本','el juego cambió: hace falta una versión nueva','игра обновилась: нужна новая версия'],
+    need:['{0} more damage to loot','还需 {0} 伤害才能掉落','Faltan {0} de daño para el botín','Ещё {0} урона до лута'],
+    dealt:['You dealt {0}','你造成 {0}','Hiciste {0}','Вы нанесли {0}'],
     error:['error: {0}','错误：{0}','error: {0}','ошибка: {0}'], mob:['Mob','生物','Mob','Моб']};
   const tr = (k, ...a) => (TX[k][LI === undefined ? 0 : LI + 1] || TX[k][0]).replace(/\{(\d)\}/g, (_, i) => a[i]);
   const NAMES = window.__FLL_NAMES || {};
@@ -98,6 +109,12 @@
       const cands = [];
       for (let o = 8; o < 4096 && cands.length < 24; o += 4){ const cnt = r.w(world + o - 8); if (cnt < 1 || cnt > 32) continue; const list = r.w(world + o); if (!r.ok(list, 8)) continue; const rec = r.w(list); if (!r.ok(rec, 256)) continue;
         for (let k = 4; k < 256; k += 4){ const t = r.w(rec + k); if (C.has(t) && Object.keys(C.get(t)).length >= 5 && pointedAt(t) >= 2) cands.push({ctlCount: o - 8, ctlList: o, ctlRec: k, me: t}); } }
+      // the flower the camera is centred on (a number pair in one of its parts within 100 of the view centre) is tried first
+      const cam = r.camera();
+      if (cam) for (const [t, o] of C){ if (Object.keys(o).length < 5 || pointedAt(t) < 2) continue; let hit = false;
+        for (const q of Object.values(o)) for (let k = 4; k < 700 && !hit; k += 4){ const x = f32(q + k), y = f32(q + k + 4), X = f64(q + k), Y = f64(q + k + 8);
+          if ((Math.abs(x - cam.x) < 100 && Math.abs(y - cam.y) < 100) || (Math.abs(X - cam.x) < 100 && Math.abs(Y - cam.y) < 100)) hit = true; }
+        if (hit) cands.unshift({ctlCount: 0, ctlList: 0, ctlRec: 0, me: t}); }
       if (!cands.length) return (Find.why = 'step 2', null);
       // the rest only works out for your real flower, so try each candidate in turn
       const why = [];
@@ -141,11 +158,18 @@
       for (let o = 4; o < out.posX; o += 4){ const v = f32(C.get(me)[out.position] + o); if (!(v >= 15 && v <= 80)) continue;
         if (mobsE.every(e => { const p = C.get(e)[out.position]; const w = p && f32(p + o); return !p || (w >= 3 && w <= 5000); })){ Object.assign(out, {radiusIn: 'pos', radiusOff: o}); break; } }
       if (!out.radiusIn) Object.assign(out, {radiusIn: 'none', radiusOff: 0});
-      // 8. health: a part on you, your petals and mobs with a byte that reads 255 (full) for most of them
+      // corner or centre: if one of your parts also holds the position plus your radius (the centre, as the game draws it), the position is a corner
+      out.posAddR = 0;
+      if (out.radiusIn === 'pos'){ const pp = C.get(me)[out.position], r0 = f32(pp + out.radiusOff), m0 = xy(me, out.position, out.posX, !!out.posF64);
+        for (const q of Object.values(meC)) for (let o = 4; o < 700 && !out.posAddR; o += 4) for (const wide of [false, true]){
+          const x = wide ? f64(q + o) : f32(q + o), y = wide ? f64(q + o + 8) : f32(q + o + 4);
+          if (Math.abs(x - m0[0] - r0) < .01 && Math.abs(y - m0[1] - r0) < .01){ out.posAddR = 1; break; } } }
+      // 8. health: a part on you, your petals and mobs with a byte that reads 255 (full) for many of them and isn't 0 for you or any mob
+      // (petals broken in a fight read 0, so they may)
       let hb = 0;
-      for (const c of shared){ if (!mobsE.every(e => C.get(e)[c])) continue; const list = [me, ...mine, ...mobsE];
-        for (let b = 12; b < 40; b++){ let full = 0, zero = 0; for (const e of list){ const v = u8(C.get(e)[c] + b); if (v === 255) full++; if (!v) zero++; }
-          if (zero <= list.length * .25 && full > hb && full >= list.length * .5){ hb = full; Object.assign(out, {health: c, hpByte: b}); } } }
+      for (const c of shared){ if (!mobsE.every(e => C.get(e)[c])) continue; const list = [me, ...mine, ...mobsE], alive = [me, ...mobsE];
+        for (let b = 12; b < 40; b++){ let full = 0; for (const e of list) if (u8(C.get(e)[c] + b) === 255) full++;
+          if (alive.every(e => u8(C.get(e)[c] + b) > 0) && full > hb && full >= list.length * .4){ hb = full; Object.assign(out, {health: c, hpByte: b}); } } }
       if (!out.health) return (Find.why = 'step 7', null);
       // 9. summon marker: only known for layouts seen before (it is checked against a real summon); otherwise summons aren't told apart
       out.mobSummon = -1;
@@ -192,6 +216,29 @@
       }
       return 0;
     },
+    // damage-number list, found while numbers are on screen: a (count, capacity, entries) header whose 96-byte entries each name an object in view
+    // (handles), hold a positive f64 at +16 and a time from the last 30 s at +24. Then the shortest way to it from the world record.
+    popups(buf, world, handles){
+      const n = buf.byteLength, u32 = new Uint32Array(buf), dv = new DataView(buf), nowD = Date.now(), nowP = performance.now();
+      const P = v => v >= 65536 && v < n - 64 && !(v & 3), near = t => Math.abs(t - nowD) < 30000 || Math.abs(t - nowP) < 30000;
+      const heads = [];
+      for (let i = 16384; i < (n >>> 2) - 3; i++){ const c = u32[i]; if (c < 1 || c > 256) continue; const cap = u32[i + 1]; if (cap < c || cap > 4096) continue;
+        const d = u32[i + 2]; if (!P(d) || d + cap * 96 > n) continue;
+        let ok = true; for (let j = 0; j < c && ok; j++){ const e = d + j * 96, tot = dv.getFloat64(e + 16, true);
+          ok = handles.has(u32[e >>> 2]) && u32[(e + 4) >>> 2] < 16 && tot > 0 && tot < 1e13 && near(dv.getFloat64(e + 24, true)); }
+        if (ok) heads.push(i * 4); }
+      let best = null;
+      for (const h of heads){ if (h >= world && h - world < (1 << 20) && (!best || h - world < best.popOff)) best = {popPtr: -1, popOff: h - world};
+        for (let k = 4; k < 8192; k += 4){ const p = u32[(world + k) >>> 2]; if (!P(p) || p > h || h - p >= (1 << 20)) continue; if (!best || h - p < best.popOff) best = {popPtr: k, popOff: h - p}; } }
+      return heads.length === 1 ? best : null; },
+    // camera: the game's view record holds the canvas size (i32 at +20, +24), the view centre (f32 at +4, +8) and the view size in world units
+    // (f32 at +40, +44, same shape as the canvas). It sits in the heap, so it is looked for each time the overlay connects.
+    camera(buf, cw, ch, near){
+      const u32 = new Uint32Array(buf), dv = new DataView(buf), f = a => dv.getFloat32(a, true); let best = 0, bd = Infinity;
+      for (let i = 16; i < u32.length - 16; i++){ if (u32[i] !== cw || u32[i + 1] !== ch) continue; const b = i * 4 - 20, vw = f(b + 40), vh = f(b + 44);
+        if (!(vw > 100 && vw < 50000 && vh > 50) || Math.abs(vw / vh - cw / ch) > .02) continue;
+        const d = Math.hypot(f(b + 4) - near.x, f(b + 8) - near.y); if (d < vw && d < bd){ bd = d; best = b; } }
+      return best; },
     // name tables: rarity names, petal table (none, basic, light…), talent table (id at +4), mob table (type in byte +4, 1 = rock)
     tables(buf){
       const {u8, u32, LIM, at, str, id} = this.view(buf), words = ['common', 'none', 'rock'];
@@ -287,10 +334,26 @@
       }
       return {lvl, tal, owned};
     }
+    // the game's view: centre and width in world units, or null
+    camera(){ const b = camAddr, cvs = document.getElementById('canvas'); if (!b || !cvs || !this.ok(b, 48) || this.w(b + 20) !== cvs.width || this.w(b + 24) !== cvs.height) return null;
+      const x = this.d.getFloat32(b + 4, true), y = this.d.getFloat32(b + 8, true), vw = this.d.getFloat32(b + 40, true);
+      return Number.isFinite(x) && Number.isFinite(y) && vw > 100 && vw < 50000 ? {x, y, vw} : null; }
+    // the damage numbers on screen now: [{h: handle of the object hit, kind, total: exact damage, t: when it appeared}]; null if the list doesn't read
+    popups(){
+      if (this.mem.buffer !== this.buf) this.refresh();
+      if (!L.popOff) return null;
+      const world = this.w(L.worldPointer), rec = L.popPtr < 0 ? world : this.w(world + L.popPtr), h = rec && rec + L.popOff; if (!h || !this.ok(h, 12)) return null;
+      const c = this.w(h), cap = this.w(h + 4), d = this.w(h + 8); if (c > 512 || c > cap || cap > 65536 || (c && !this.ok(d, c * 96))) return null;
+      const out = [];
+      for (let i = 0; i < c; i++){ const e = d + i * 96, total = this.d.getFloat64(e + 16, true), kind = this.w(e + 4);
+        if (!(total >= 0 && total < 1e13) || kind > 15) return null;
+        out.push({h: this.w(e), kind, total, t: this.d.getFloat64(e + 24, true)}); }
+      return out;
+    }
     sample(){
       if (this.mem.buffer !== this.buf) this.refresh();
       const world = this.w(L.worldPointer); if (!world || !this.ok(world, L.table + L.segments * 4)) return null;
-      let me = 0, ents = 0; const cc = this.w(world + L.ctlCount);
+      let me = 0, ents = 0, unread = 0; const cc = this.w(world + L.ctlCount);
       if (cc > 0 && cc <= 32){ const list = this.w(world + L.ctlList), c = list && this.w(list); if (c && this.ok(c, L.ctlRec + 4)) me = this.w(c + L.ctlRec); }
       const mobs = [], petals = [], players = [], summons = []; let player = null;
       for (let s = 0; s < L.segments; s++){
@@ -302,8 +365,10 @@
           const h = this.comp(e, L.health, 64), p = this.comp(e, L.position, L.posY + 8); if (!p) continue;
           const mob = this.comp(e, L.mob, 64), pet = this.comp(e, L.petal, 64), pl = this.comp(e, L.player, 24);
           const at = this.pos(p); if (!at) continue;
+          if (L.posAddR){ const rr = this.radius(e, p); if (rr){ at.x += rr; at.y += rr; } }
           if (pl){ const f = {...at, id, addr: e, me: e === me, r: this.radius(e, p) || 25}; players.push(f); if (f.me) player = f; continue; }
           if (pet){ const o = this.w(e + L.owner); if (o) petals.push({...at, owner: o, kind: this.d.getUint8(pet + L.petType) + '/' + this.d.getUint8(pet + L.petRar)}); continue; }
+          if (!mob && h) unread++;   // has health but reads as no mob: if there are such objects and no mobs, the mob part is wrong
           if (mob && h){
             // summoned mob (the game's Summon marker): no label; its hits count for the player who summoned it
             if (L.mobSummon >= 0 && this.d.getUint8(mob + L.mobSummon) & 1){ summons.push({...at, owner: this.w(e + L.owner), r: this.radius(e, p) || 30}); continue; }
@@ -317,7 +382,11 @@
       // a summon's owner is stored like a petal's (the owner's address); keep it only if it is a flower in view
       const flowers = new Set(players.map(f => f.addr));
       for (const m of summons) if (!flowers.has(m.owner)) m.owner = 0;
-      return {player, players, mobs, petals, summons, me, ents};
+      // you are the flower the game's camera is centred on (the controller list can name another flower)
+      const cam = this.camera();
+      if (cam && players.length){ let best = null, bd = 400; for (const f of players){ const d = Math.hypot(f.x - cam.x, f.y - cam.y); if (d < bd){ bd = d; best = f; } }
+        if (best && best !== player){ for (const f of players) f.me = f === best; player = best; me = best.addr; } }
+      return {player, players, mobs, petals, summons, me, ents, unread};
     }
   }
 
@@ -325,23 +394,39 @@
   // The client only knows each mob's health as a fraction (1/255 steps), not who dealt it. So each drop is
   // credited to the flowers whose petals (or bodies) are touching the mob at that moment, split evenly.
   // Drops with nobody touching (poison, lightning) go to whoever touched it in the last 3 seconds.
+  // Where the game's damage numbers can be read (Reader.popups), your damage is exact instead: each number is the damage the server reported,
+  // on the object it names. Hits close together add into one number, so the growth of each number since the last frame is counted.
   const WINDOW = 3000, track = new Map(), kills = []; window.__FLL_KILLS = kills;   // kills: for testing
   function markDead(s, t){ if (s.deadAt) return; s.deadAt = t;
-    if(s.firstMine && s.maxHp) kills.push({mob: s.info && s.info.name, rar: s.m.rar, fightS: +((t - s.firstMine) / 1000).toFixed(2), share: +s.mine.toFixed(3),
+    if (popLive && (s.ex || s.firstMine)){ s.kill = {mob: s.info && s.info.name, rar: s.m.rar, at: t, exact: true, players: [...s.by.keys()].filter(o => o !== '?').length, solo: s.by.size <= 1,
+      calc: calc && calc.dps && s.info && calc.reqMob === s.info.name && calc.reqRar === s.m.rar ? Math.round(calc.dps) : null}; exKill(s); kills.push(s.kill); return; }
+    if (s.firstMine && s.maxHp) kills.push({mob: s.info && s.info.name, rar: s.m.rar, fightS: +((t - s.firstMine) / 1000).toFixed(2), share: +s.mine.toFixed(3),
       players: [...s.by.keys()].filter(o => o !== '?').length, avg: Math.round(s.mine * s.maxHp / Math.max(.25, (t - s.firstMine) / 1000)), at: t,
       calc: calc && calc.dps && s.info && calc.reqMob === s.info.name && calc.reqRar === s.m.rar ? Math.round(calc.dps) : null, solo: s.by.size === 1}); }
+  // exact kill numbers: damage numbers can arrive a frame after the mob is gone, so the kill is updated as they come
+  function exKill(s){ const k = s.kill; if (!k) return; if (!s.ex){ k.avg = 0; k.fightS = 0; return; } k.fightS = +Math.max(.25, (s.deadAt - s.firstEx) / 1000).toFixed(2); k.avg = Math.round(s.ex / k.fightS);
+    k.dealt = Math.round(s.ex); k.share = s.maxHp ? +Math.min(1, s.ex / s.maxHp).toFixed(3) : null; }
+  let popSeen = new Map(), popLive = false;
+  function exact(t){
+    const pops = reader.popups(); if (!pops){ popLive = false; return; }
+    const byId = new Map(); for (const s of track.values()) byId.set(s.m.id, s);
+    const now = new Map();
+    for (const p of pops){ const k = p.h + ':' + p.kind + ':' + p.t, prev = popSeen.get(k); now.set(k, Math.max(p.total, prev || 0));
+      // (numbers already up when reading starts are skipped: they may have been counted before)
+      if (!popLive && prev === undefined) continue;
+      const d = p.total - (prev || 0), s = byId.get(p.h); if (!(d > 0) || !s) continue;
+      s.ex = (s.ex || 0) + d; s.exHits.push([t, d]); if (!s.firstEx) s.firstEx = t; s.lastHit = t; if (s.deadAt) exKill(s); }
+    popSeen = now; popLive = true;
+  }
   function update(snap, t){
-    if(kills.length>60)kills.splice(0,kills.length-60);
     const seen = new Set(), meAddr = snap.me;
     for (const m of snap.mobs){
       const key = m.id + ':' + m.addr; seen.add(key);
       let s = track.get(key);
       const info = mobInfo(m.type);
-      if(s && (s.m.type!==m.type || s.m.rar!==m.rar || (s.deadAt && m.hp>0))) s=null;
-      if (!s){ s = {first: t, startHp: m.hp, last: m.hp, by: new Map(), hits: [], lastHit: 0, recent: [], recentAt: 0, info,
+      if (!s){ s = {first: t, startHp: m.hp, last: m.hp, by: new Map(), hits: [], exHits: [], ex: 0, firstEx: 0, lastHit: 0, recent: [], recentAt: 0, info,
         maxHp: info && info.hp && m.rar !== null ? info.hp[m.rar] : null}; track.set(key, s); }
-      s.m = m; s.t = t;
-      for(const [owner,c] of s.by) if(t-c.last>RESET_MS) s.by.delete(owner);
+      s.m = m; s.t = t; if (m.hp <= 0) markDead(s, t); else s.deadAt = 0;
       // who is touching it now
       const reach = m.r + 45, touching = new Set();
       for (const p of snap.petals) if (Math.hypot(p.x - m.x, p.y - m.y) <= reach) touching.add(p.owner);
@@ -357,32 +442,33 @@
           if (o === meAddr){ s.hits.push([t, drop / who.length]); s.lastHit = t; if (!s.firstMine) s.firstMine = t; s.mine = (s.mine || 0) + drop / who.length; }
         }
       }
-      // Record the killing blow before taking the summary snapshot.
-      if(m.hp<=0)markDead(s,t);
+      // 60 s without damage resets a contribution
+      for (const [o, c] of s.by) if (t - c.last > RESET_MS) s.by.delete(o);
       s.last = m.hp;
-      s.hits = s.hits.filter(h => (s.deadAt || t) - h[0] <= WINDOW);
+      s.hits = s.hits.filter(h => t - h[0] <= WINDOW); s.exHits = s.exHits.filter(h => t - h[0] <= WINDOW);
     }
     // A killing hit often removes the mob before its health reads 0: if a mob you were hitting vanishes up close, count it as killed
     // and credit its last health to whoever touched it last.
     for (const [k, s] of track){ if (seen.has(k)) continue;
-      if (!s.deadAt && s.last > 0 && s.recent.length && t - s.t >= 120 && t - s.recentAt < 1000 && snap.player && Math.hypot(snap.player.x - s.m.x, snap.player.y - s.m.y) < 1200){
+      if (!s.deadAt && s.last > 0 && t - s.recentAt < 1000 && snap.player && Math.hypot(snap.player.x - s.m.x, snap.player.y - s.m.y) < 1200){
         const who = s.recent.length ? s.recent : ['?'];
         for (const o of who){ const c = s.by.get(o) || {dmg: 0, last: 0}; c.dmg += s.last / who.length; c.last = t; s.by.set(o, c);
-          if (o === meAddr){ if (!s.firstMine) s.firstMine=t; s.hits.push([t, s.last / who.length]); s.lastHit = t; s.mine = (s.mine || 0) + s.last / who.length; } }
+          if (o === meAddr){ s.hits.push([t, s.last / who.length]); s.lastHit = t; s.mine = (s.mine || 0) + s.last / who.length; } }
         s.last = 0; s.m = {...s.m, hp: 0}; markDead(s, t);
       }
       if (t - s.t > 5000) track.delete(k); }
   }
   function stats(s, t, snap){
     // Rate over your recent hits; once the mob is dead, measure up to the kill instead of 'now'.
-    const end = s.deadAt || t, span = Math.max(500, Math.min(WINDOW, end - (s.firstMine || end)));
-    const rate = s.hits.reduce((a,h)=>a+(end-h[0]<=WINDOW?h[1]:0),0) / (span / 1000);      // your health fraction per second
-    const dps = s.maxHp ? rate * s.maxHp : null;
+    const ex = s.ex > 0, H = ex ? s.exHits : s.hits, end = s.deadAt || t, span = Math.max(500, Math.min(WINDOW, end - (H[0] ? H[0][0] : end)));
+    const got = H.reduce((a, h) => a + h[1], 0) / (span / 1000);   // exact: damage per second; else your health fraction per second
+    const dps = ex ? got : s.maxHp ? got * s.maxHp : null, rate = ex ? (s.maxHp ? got / s.maxHp : 0) : got;
     // Whole-fight average: everything you dealt / time from your first hit to the kill (or now).
-    const fightS = s.firstMine ? Math.max(.25, ((s.deadAt || t) - s.firstMine) / 1000) : 0, avg = s.maxHp && fightS ? (s.mine || 0) * s.maxHp / fightS : null;
+    const first = ex ? s.firstEx : s.firstMine, fightS = first ? Math.max(.25, ((s.deadAt || t) - first) / 1000) : 0;
+    const avg = ex && fightS ? s.ex / fightS : s.maxHp && fightS ? (s.mine || 0) * s.maxHp / fightS : null;
     const r = s.m.rar !== null ? s.m.rar : 0, lp = lootPct(r) / 100, n = topN(r);
     const list = [...s.by].filter(([o]) => o !== '?').sort((a, b) => b[1].dmg - a[1].dmg);
-    const mine = s.by.get(snap.me), share = mine ? mine.dmg : 0, rank = mine ? list.findIndex(([o]) => o === snap.me) + 1 : 0;
+    const mine = s.by.get(snap.me), share = ex && s.maxHp ? Math.min(1, s.ex / s.maxHp) : mine ? mine.dmg : 0, rank = mine ? list.findIndex(([o]) => o === snap.me) + 1 : 0;
     const freeloot = r >= 7 && list.length <= 25;
     const inTop = rank > 0 && (rank <= n || freeloot);
     const enough = share >= lp - 1e-6;
@@ -391,7 +477,7 @@
     // total damage from everyone, to estimate kill time
     const kill = (s.allRate || rate) > 0 ? s.m.hp / Math.max(rate, s.allRate || 0) : Infinity;
     return {rate, dps, avg, fightS, lp, n, share, rank, players: list.length, freeloot, inTop, enough, lootable: enough && inTop && dist <= LOOT_RANGE,
-      dist, toLoot, kill, list, sure: s.startHp >= 0.999};
+      dist, toLoot, kill, list, sure: s.startHp >= 0.999, ex, dealt: s.ex};
   }
   // everyone's damage rate on a mob (for kill time)
   function allRates(t){ for (const s of track.values()){ if (!s.prev){ s.prev = [[t, s.m.hp]]; continue; }
@@ -401,193 +487,117 @@
   // ---- Calculator engine: the real FlorrDpsCal running in a hidden sandboxed frame ----
   let engine = null, talents = null, engineReady = false, reqId = 0, calcKey = '', calc = null, pending = false, reqMeta = null, sentAt = 0;
   function startEngine(){
-    const base = document.documentElement.dataset.fllBase; if (!base || engine || !/^chrome-extension:\/\/[a-p]{32}\/$/.test(base)) return;
+    const base = document.documentElement.dataset.fllBase; if (!base || engine) return;
     engine = document.createElement('iframe'); engine.src = base + 'engine.html?debug';
-    engine.tabIndex=-1;engine.setAttribute('aria-hidden','true');engine.style.cssText = 'position:fixed;width:1px;height:1px;left:-10px;top:-10px;border:0;opacity:0;pointer-events:none';
-
-    if(!listening)addEventListener('message', e => {
-      const d = e.data; if (!d || d.fll !== 1 || !engine || e.source !== engine.contentWindow) return;
-      if(d.ready){engineReady=true;invalidate();return}
-      if (pending && d.id === reqId){ calc = Object.assign(d, reqMeta); pending = false; }
-    },{signal:life.signal});
-    listening=true;document.body.append(engine);
+    engine.style.cssText = 'position:fixed;width:1px;height:1px;left:-10px;top:-10px;border:0;opacity:0;pointer-events:none';
+    document.body.append(engine);
+    addEventListener('message', e => {
+      const d = e.data; if (!d || d.fll !== 1 || e.source !== engine.contentWindow) return;
+      if (d.ready){ engineReady = true; calcKey = ''; return; }
+      if (d.id === reqId){ calc = Object.assign(d, reqMeta); pending = false; }
+    });
   }
-  function invalidate(){reqId++;calc=null;calcKey='';pending=false}
   function askEngine(slots, mob, rar){
-    if(!slots){if(calcKey)invalidate();return}
-    if(!engineReady)return;
-    const key=JSON.stringify([slots,mob,rar,talents]);
-    if(key===calcKey && (calc&&!calc.err || performance.now()-sentAt<3000))return;
-    calc=null;
+    if (!engineReady || !slots) return;
+    if (pending && performance.now() - sentAt > 3000) pending = false;   // engine didn't answer: ask again
+    const key = JSON.stringify([slots, mob, rar, talents]); if (key === calcKey || pending) return;
     calcKey = key; pending = true; sentAt = performance.now(); reqId++; reqMeta = {reqMob: mob, reqRar: rar};
     engine.contentWindow.postMessage({fll: 1, id: reqId, slots, mob, rar, ...(talents ? {lvl: talents.lvl, tal: talents.tal} : {})}, '*');
   }
 
   // ---- Overlay ----
-  // Presentation is isolated from the game's styles. Only the header captures input.
-  const cv = document.createElement('canvas'), ctx = cv.getContext('2d');
-  cv.style.cssText='position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:2147483646';
+  const cv = document.createElement('canvas');
+  cv.style.cssText = 'position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;z-index:2147483646';
   const hud = document.createElement('div');
-  hud.style.cssText='all:initial;position:fixed;right:16px;bottom:16px;z-index:2147483647;pointer-events:none';
-  const root = hud.attachShadow({mode:'open'});
-  const words={
-    live:['Live DPS','实时秒伤','DPS real','Текущий DPS'],model:['Calc DPS','计算秒伤','DPS teórico','Расчёт DPS'],
-    mode:['Change labels','切换标签','Cambiar etiquetas','Вид меток'],drag:['Drag to move','拖动面板','Arrastra para mover','Перетащить'],
-    mini:['Collapse or expand','收起或展开','Contraer o ampliar','Свернуть или развернуть'],
-    full:['Detailed','详细','Detalles','Подробно'],lite:['Compact','精简','Compacto','Кратко'],off:['Hidden','隐藏','Ocultas','Скрыто'],
-    idle:['Ready','就绪','Listo','Готово'],retry:['Reconnecting…','重新连接中…','Reconectando…','Переподключение…']
-  };
-  Object.assign(TX,words);
-  const prefKey='florrDpsLive.display.05';
-  let prefs={mode:0,mini:false};
-  try{const p=JSON.parse(localStorage.getItem(prefKey));if(p){
-    prefs.mode=[0,1,2].includes(p.mode)?p.mode:0;prefs.mini=p.mini===true;
-    if(Number.isFinite(p.x)&&Number.isFinite(p.y)){prefs.x=p.x;prefs.y=p.y}
-  }}catch{}
-  const persist=()=>{try{localStorage.setItem(prefKey,JSON.stringify(prefs))}catch{}};
-  root.innerHTML=`<style>
-    *{box-sizing:border-box}
-    section{font:500 12px/1.35 system-ui,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums;width:min(252px,96vw);background:#0c191df2;color:#edf9f6;border:1px solid #b3efdf38;border-radius:15px;box-shadow:0 6px 24px #00131140;overflow:hidden;user-select:none}
-    header{display:flex;align-items:center;gap:6px;padding:8px 10px 7px 13px;pointer-events:auto;touch-action:none;cursor:grab}
-    header:active{cursor:grabbing}i{width:7px;height:7px;border-radius:50%;background:#90a8aa}
-    strong{font-size:11px;letter-spacing:.04em;flex:1;white-space:nowrap}
-    button{background:#d0ffec0e;border:1px solid #cdfae519;color:#ceeee4;cursor:pointer;border-radius:7px;font:600 10px system-ui;min-height:24px;padding:2px 7px}
-    button:hover,button:focus-visible{background:#28564c;color:white}
-    #mini{font-size:15px;width:25px;padding:0}main{padding:2px 13px 12px}
-    #sub{color:#d0deda;overflow-wrap:anywhere;font-size:12px}
-    article{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:10px 0 0}
-    article div+div{border-left:1px solid #ffffff22;padding-left:12px}
-    small,#kt{display:block;color:#a7bdbb;font-size:11px}b{display:block;font-size:22px;letter-spacing:-.04em;line-height:1.3}
-    #live{color:#84f2c2}#big{color:#c7c3ff}
-    footer,#kill{margin-top:9px;padding-top:8px;border-top:1px solid #ffffff1c}
-    #details{display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap;font-size:11px}
-    #bar{height:4px;border-radius:3px;background:#ffffff20;margin:7px 0}
-    #fill{height:100%;border-radius:3px;transition:width .15s}#loot,#kv{font-weight:600;font-size:12px}
-    .small main,.small #mode,#short{display:none}.small #short{display:block;color:#88f3c9;font-size:12px}
-    .small{width:min(219px,96vw)}[hidden]{display:none!important}
-  </style>
-  <section><header><i></i><strong>FlorrDpsCal</strong><span id="short"></span><button id="mode"></button><button id="mini"></button></header>
-  <main><div id="sub"></div><article><div><small>${tr('live')} ≈</small><b id="live">—</b></div><div><small>${tr('model')}</small><b id="big">—</b></div></article>
-  <footer hidden><div id="details"><span id="share"></span><span id="rank"></span></div><div id="bar"><div id="fill"></div></div><div id="loot"></div></footer>
-  <div id="kill" hidden><div id="kt"></div><div id="kv"></div></div></main></section>`;
-  const $=n=>root.getElementById(n), panel=root.querySelector('section'), header=root.querySelector('header'), foot=root.querySelector('footer');
-  const txt=(n,v)=>{if($(n).textContent!==v)$(n).textContent=v};
-  const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
-  function position(){
-    if(prefs.x==null)return;
-    hud.style.right=hud.style.bottom='auto';
-    hud.style.left=clamp(prefs.x,0,innerWidth-panel.offsetWidth)+'px';
-    hud.style.top=clamp(prefs.y,0,innerHeight-panel.offsetHeight)+'px';
+  hud.style.cssText = 'position:fixed;right:14px;bottom:14px;z-index:2147483647;min-width:170px;max-width:320px;padding:10px 14px 11px;border-radius:12px;' +
+    'background:rgba(16,18,24,.78);border:1px solid rgba(255,255,255,.08);box-shadow:0 4px 18px rgba(0,0,0,.35);color:#fff;' +
+    'font:12px/1.35 system-ui,-apple-system,"Segoe UI",sans-serif;user-select:none;pointer-events:none';
+  hud.innerHTML = '<div style="display:flex;align-items:center;gap:6px;font-size:11px;letter-spacing:.04em;text-transform:uppercase;opacity:.6">' +
+    '<span data-fll="dot" style="width:7px;height:7px;border-radius:50%;background:#888"></span>FlorrDpsCal Live</div>' +
+    '<div data-fll="big" style="font-size:24px;font-weight:700;margin-top:3px;letter-spacing:-.01em">—</div>' +
+    '<div data-fll="sub" style="opacity:.72"></div>' +
+    '<div data-fll="kill" style="display:none;margin-top:7px;padding-top:6px;border-top:1px solid rgba(255,255,255,.1)">' +
+    '<div data-fll="kt" style="font-size:11px;opacity:.6"></div><div data-fll="kv" style="font-weight:600"></div></div>';
+  const $ = n => hud.querySelector('[data-fll=' + n + ']');
+  function setHud(dot, big, sub){ $('dot').style.background = dot; $('big').textContent = big; $('sub').textContent = sub; }
+  const ctx = cv.getContext('2d');
+  const fmt = n => n >= 1e9 ? (n / 1e9).toFixed(2) + 'b' : n >= 1e6 ? (n / 1e6).toFixed(2) + 'm' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : Math.round(n) + '';
+  const ft = s => !isFinite(s) ? '—' : s < 60 ? s.toFixed(1) + 's' : Math.floor(s / 60) + 'm ' + Math.round(s % 60) + 's';
+  const RC = ['#7eef6d','#ffe65d','#7d82ff','#b067ff','#ff5a5a','#1fdbde','#ff2b75','#2bffa3','#c9a4ff','#ffffff'];
+  const FONT = (w, px) => w + ' ' + px + 'px system-ui,-apple-system,"Segoe UI",sans-serif';
+  const PAD = 10, GAP = 3;
+  // A label card: rows of [text, color, size, weight]. measure() gives its size, card() draws it centred on x.
+  const BAR = 6, BAR_W = 130;
+  function measure(rows){ let w = 0, h = PAD * 2 - GAP;
+    for (const r of rows){ if (r.bar !== undefined){ w = Math.max(w, BAR_W); h += BAR + GAP + 2; continue; } ctx.font = FONT(r[3] || 500, r[2] || 12); w = Math.max(w, ctx.measureText(r[0]).width); h += (r[2] || 12) + 4 + GAP; }
+    return {w: w + PAD * 2, h}; }
+  function card(x, y, rows, w, h){
+    ctx.fillStyle = 'rgba(16,18,24,.5)'; ctx.strokeStyle = 'rgba(255,255,255,.08)'; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.roundRect(x - w / 2, y, w, h, 10); ctx.fill(); ctx.stroke();
+    let yy = y + PAD; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+    for (const r of rows){
+      if (r.bar !== undefined){ const bw = w - PAD * 2, f = Math.max(0, Math.min(1, r.bar)) || 0; yy += 1;
+        ctx.fillStyle = 'rgba(255,255,255,.15)'; ctx.beginPath(); ctx.roundRect(x - bw / 2, yy, bw, BAR, BAR / 2); ctx.fill();
+        if (f > 0){ ctx.fillStyle = r.color; ctx.beginPath(); ctx.roundRect(x - bw / 2, yy, Math.max(BAR, bw * f), BAR, BAR / 2); ctx.fill(); }
+        yy += BAR + GAP + 1; continue; }
+      ctx.font = FONT(r[3] || 500, r[2] || 12); ctx.fillStyle = r[1] || '#fff'; ctx.shadowColor = 'rgba(0,0,0,.55)'; ctx.shadowBlur = 3;
+      ctx.fillText(r[0], x, yy); ctx.shadowBlur = 0; yy += (r[2] || 12) + 4 + GAP; }
   }
-  const observer=new ResizeObserver(position);observer.observe(panel);
-  const events={signal:life.signal};
-  addEventListener('resize',position,events);
-  function refresh(){
-    panel.classList.toggle('small',prefs.mini);
-    txt('mode',tr(['full','lite','off'][prefs.mode]));txt('mini',prefs.mini?'+':'−');
-    $('mini').setAttribute('aria-expanded',String(!prefs.mini));position();
-  }
-  header.title=tr('drag');$('mode').title=tr('mode');$('mini').title=tr('mini');
-  $('mode').onclick=()=>{prefs.mode=(prefs.mode+1)%3;refresh();persist()};
-  $('mini').onclick=()=>{prefs.mini=!prefs.mini;refresh();persist()};
-  let drag=null;
-  header.onpointerdown=e=>{
-    if(e.button!==0||e.target.closest('button'))return;
-    const r=panel.getBoundingClientRect();drag=[e.clientX-r.left,e.clientY-r.top];
-    header.setPointerCapture(e.pointerId);
-  };
-  header.onpointermove=e=>{if(drag){prefs.x=e.clientX-drag[0];prefs.y=e.clientY-drag[1];position()}};
-  header.onlostpointercapture=()=>{drag=null;persist()};
-  header.ondblclick=e=>{if(!e.target.closest('button')){delete prefs.x;delete prefs.y;Object.assign(hud.style,{top:'auto',left:'auto',bottom:'16px',right:'16px'});persist()}};
-  refresh();
-  let showingTarget=false;
-  function setHud(dot,big,sub){
-    root.querySelector('i').style.background=dot;txt('big',big.replace(/ DPS$/,''));txt('sub',sub);
-    if(!showingTarget){txt('live','—');txt('short',big==='—'||big==='…'?big:tr('calc')+' '+big.replace(/ DPS$/,''));
-    foot.hidden=true;}
-  }
-  const fmt=n=>!Number.isFinite(n)?'—':n>=1e9?(n/1e9).toFixed(2)+'b':n>=1e6?(n/1e6).toFixed(2)+'m':n>=1e3?(n/1e3).toFixed(1)+'k':String(Math.round(n));
-  const ft=s=>!Number.isFinite(s)?'—':s<59.95?s.toFixed(1)+'s':Math.floor(Math.round(s)/60)+'m '+Math.round(s)%60+'s';
-  const pct=v=>(v*100).toFixed(v<.1?1:0)+'%';
-  const RC=['#9bf695','#ffec89','#aeb7ff','#d4a3ff','#ff9288','#74edea','#ff83ab','#72ffbe','#d3baff','#fff'];
-  const mobLabel=(r,info,type)=>{
-    const n=info?mobName(info.name):type||tr('mob');
-    return r==null?n:LANG==='zh'?rarName(r)+n:LANG==='en'?rarName(r)+' '+n:n+' ('+rarName(r)+')';
-  };
-  const active=(s,t)=>s.lastHit&&t-s.lastHit<=6000&&!s.deadAt&&t-s.t<=300;
-  const lootText=st=>st.lootable?tr(st.freeloot&&st.players>1?'freeloot':'lootable'):!st.enough?tr('lootIn',ft(st.toLoot)):!st.inTop?tr('notTop',st.n):tr('tooFar');
-  function displayTarget(tgt,snap,t){
-    if(!tgt||!snap.player)return;
-    const st=stats(tgt,t,snap),v=st.dps==null?pct(st.rate)+'/s':fmt(st.dps);
-    txt('live',v);txt('short','≈ '+v+(st.dps==null?'':' DPS'));
-    foot.hidden=false;
-    txt('share',tr('you')+' '+pct(st.share)+' / '+pct(st.lp));
-    txt('rank',st.rank?tr('rank',st.rank,st.players):'—');
-    const accent=st.lootable?'#84f2c2':'#ffd182';
-    $('fill').style.width=clamp(st.share/st.lp*100,0,100)+'%';
-    $('fill').style.background=$('loot').style.color=accent;
-    txt('loot','≈ '+lootText(st)+'  ·  '+tr('diesIn',ft(st.kill)));
-  }
-  const FONT=(w,px)=>w+' '+px+'px system-ui,"Segoe UI",sans-serif';
-  function card(c){
-    const {x,y,w,h,rows}=c;
-    ctx.beginPath();ctx.roundRect(x,y,w,h,10);ctx.fillStyle='#0b191eef';ctx.fill();
-    ctx.strokeStyle='#dcfff02e';ctx.lineWidth=1;ctx.stroke();
-    ctx.textAlign='left';ctx.textBaseline='middle';
-    let dy=y+7;
-    for(const [label,color,size,height] of rows){
-      ctx.font=FONT(size>12?700:550,size);ctx.fillStyle=color;ctx.fillText(label,x+10,dy+height/2,w-20);dy+=height;
-    }
-    ctx.fillStyle='#ffffff29';ctx.fillRect(x+10,y+h-7,w-20,3);
-    ctx.fillStyle=c.accent;ctx.fillRect(x+10,y+h-7,(w-20)*c.progress,3);
-  }
-  let dirty=false;
-  function draw(snap,t){
-    const W=innerWidth,H=innerHeight,dpr=Math.min(devicePixelRatio||1,2);
-    if(!snap?.player||prefs.mode===2||!W||!H){if(dirty){ctx.resetTransform();ctx.clearRect(0,0,cv.width,cv.height)}dirty=false;return}
-    if(!dirty && ![...track.values()].some(s=>active(s,t)||s.deadAt&&s.lastHit&&t-s.deadAt<1200))return;
-    const width=Math.round(W*dpr),height=Math.round(H*dpr);
-    if(cv.width!==width||cv.height!==height){cv.width=width;cv.height=height}
-    ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,W,H);dirty=true;
-    const k=Math.max(W/1920,H/1080),risk=panel.getBoundingClientRect();
-    const placed=[{x:risk.left,y:risk.top,w:risk.width,h:risk.height}];
-    const list=[...track.values()].filter(s=>active(s,t)||s.deadAt&&s.lastHit&&t-s.deadAt<1200)
-      .sort((a,b)=>Number(!!a.deadAt)-Number(!!b.deadAt)||b.lastHit-a.lastHit);
-    if(!list.length){dirty=false;return}
-    for(const s of list){
-      if(placed.length>5)break;
-      const m=s.m,cx=W/2+(m.x-snap.player.x)*k,cy=H/2+(m.y-snap.player.y)*k;
-      if(cx<0||cx>W||cy<0||cy>H)continue;
-      const st=stats(s,t,snap),live=s.deadAt?st.avg:st.dps,accent=st.lootable?'#84f2c2':'#ffd182';
-      const val=live==null?pct(st.rate)+'/s':fmt(live)+' DPS';
-      const compact=prefs.mode===1||placed.length>1;
-      const rows=[[mobLabel(m.rar,s.info,m.type),RC[m.rar]||'#ebf5f2',11,16],
-        ['≈ '+val+'  ·  '+pct(st.share),'#fff',compact?13:16,compact?19:23]];
-      if(!compact&&!s.deadAt){
-        if(calc?.dps>0&&s.info&&calc.reqMob===s.info.name&&calc.reqRar===m.rar)
-          rows.push([tr('calc')+' '+fmt(calc.dps)+(live!=null?'  ·  '+Math.round(live/calc.dps*100)+'%':''),'#c7c3ff',11,16]);
-        if(st.players>1)rows.push([tr('rank',st.rank,st.players)+'  ·  '+tr('others')+' '+st.list.filter(([o])=>o!==snap.me).slice(0,3).map(([,v])=>pct(v.dmg)).join(' / '),'#bfd1d2',11,16]);
-        rows.push([tr('diesIn',ft(st.kill))+(st.sure?'':' · '+tr('estimate')),'#bfd1d2',11,16]);
+  // 'Mythic Soldier Ant', '神话兵蚁'; Spanish and Russian put the rarity in brackets so it needn't agree with the name's gender
+  const mobLabel = (rar, info, type) => { const n = info ? mobName(info.name) : type || tr('mob'); if (rar === null || rar === undefined) return n;
+    return LANG === 'zh' ? rarName(rar) + n : LANG === 'en' ? rarName(rar) + ' ' + n : n + ' (' + rarName(rar) + ')'; };
+  function draw(snap, t){
+    const W = innerWidth, H = innerHeight, dpr = devicePixelRatio || 1;
+    if (cv.width !== W * dpr || cv.height !== H * dpr){ cv.width = W * dpr; cv.height = H * dpr; }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H);
+    if (!snap || !snap.player) return;
+    // Camera: the game's own view centre and width in world units when it can be read (the zoom changes as you play);
+    // else your flower at the centre with the scale checked against the game on 11 Dec 2026.
+    const cam = reader && reader.camera(), k = cam ? W / cam.vw : Math.max(W / 1920, H / 1080), cx = cam ? cam.x : snap.player.x, cy = cam ? cam.y : snap.player.y;
+    const pct = v => (v * 100).toFixed(v < .1 ? 1 : 0) + '%';
+    const cards = [];
+    for (const s of track.values()){
+      // a mob you hit keeps its card until it dies (a dummy never dies: 6 s after your last hit)
+      if (!s.lastHit || (t - s.t > 300 && !s.deadAt) || (s.deadAt && t - s.deadAt > 2000) || (s.m.type === 'dummy' && t - s.lastHit > 6000)) continue;
+      const m = s.m, st = stats(s, t, snap), x = W / 2 + (m.x - cx) * k,
+        // below the game's own label under the mob (name, health bar, rarity: about a third of the radius, at least 45 units; a dummy adds 3 lines of stats)
+        y = H / 2 + (m.y - cy + m.r + Math.max(45, m.r * .33) + (m.type === 'dummy' ? 60 : 0)) * k + 4;
+      if (x < -150 || x > W + 150 || y < -150 || y > H + 150) continue;
+      const live = s.deadAt ? st.avg : st.dps;
+      const calcOk = calc && calc.dps && s.info && calc.reqMob === s.info.name && calc.reqRar === m.rar;
+      const rows = [[mobLabel(m.rar, s.info, m.type), m.rar !== null ? RC[m.rar] : '#ccc', 12, 600],
+        [live !== null ? (st.ex ? '' : '~') + fmt(live) + ' DPS' : (st.rate * 100).toFixed(1) + '%/s', '#fff', 20, 700]];
+      if (calcOk) rows.push([tr('calc') + ' ' + fmt(calc.dps) + (live ? ' · ' + Math.round(live / calc.dps * 100) + '%' : ''), '#b9b2ff', 11, 500]);
+      if (m.type === 'dummy'){ if (st.ex) rows.push([tr('dealt', fmt(st.dealt)), '#e6e6e6', 12, 500]); cards.push({x, y, rows, ...measure(rows)}); continue; }
+      rows.push([tr('you') + ' ' + pct(st.share) + (st.players > 1 ? ' · ' + tr('rank', st.rank, st.players) : ''), '#e6e6e6', 12, 500]);
+      // damage still needed for loot, with a bar (exact when the damage numbers are read)
+      if (s.maxHp && !st.enough){ const need = Math.max(0, st.lp * s.maxHp - st.share * s.maxHp);
+        rows.push([tr('need', fmt(need)) + (isFinite(st.toLoot) ? ' · ' + ft(st.toLoot) : ''), '#ffc861', 12, 600]); rows.push({bar: st.share / st.lp, color: '#ffc861'}); }
+      else if (s.maxHp) rows.push({bar: 1, color: st.lootable ? '#6ff08c' : '#ffc861'});
+      if (st.lootable) rows.push([tr(st.freeloot && st.players > 1 ? 'freeloot' : 'lootable'), '#6ff08c', 12, 600]);
+      else if (st.enough || !s.maxHp) rows.push([!st.enough ? tr('lootIn', ft(st.toLoot)) : !st.inTop ? tr('notTop', st.n) : tr('tooFar'), '#ffc861', 12, 600]);
+      if (st.players > 1){
+        const others = st.list.filter(([o]) => o !== snap.me).slice(0, 3).map(([, c]) => pct(c.dmg));
+        if (others.length) rows.push([tr('others') + ' ' + others.join(' · '), '#9a9a9a', 11, 500]);
       }
-      rows.push([s.deadAt?tr('killedIn',ft(st.fightS)):lootText(st),s.deadAt?'#ffb3a8':accent,11,17]);
-      let w=135,h=18;
-      for(const [label,,size,height] of rows){ctx.font=FONT(size>12?700:550,size);w=Math.max(w,Math.ceil(ctx.measureText(label).width)+23);h+=height}
-      w=Math.min(w,270,W-12);if(w<60||h>H-12)continue;
-      const x=clamp(cx-w/2,6,W-w-6),r=m.r*k+10;
-      const options=[cy+r,cy-r-h,...placed.flatMap(p=>[p.y+p.h+6,p.y-h-6])];
-      const y=options.map(v=>clamp(v,6,H-h-6)).find(v=>Math.abs(v+h/2-cy)<r+h/2+145&&
-        !placed.some(p=>x<p.x+p.w+5&&x+w+5>p.x&&v<p.y+p.h+5&&v+h+5>p.y));
-      if(y==null)continue;
-      const c={x,y,w,h,rows,accent,progress:clamp(st.share/st.lp,0,1)};placed.push(c);card(c);
+      rows.push([s.deadAt ? (st.fightS ? tr('killedIn', st.fightS.toFixed(1) + 's') : tr('killed')) : tr('diesIn', ft(st.kill)) + (st.sure ? '' : ' · ' + tr('estimate')), s.deadAt ? '#ff8f8f' : '#9a9a9a', 11, 500]);
+      cards.push({x, y, rows, ...measure(rows)});
+    }
+    // Mobs close together: push lower cards down until none overlap.
+    cards.sort((a, b) => a.y - b.y);
+    const placed = [];
+    for (const c of cards){
+      for (let moved = true, n = 0; moved && n < 20; n++){ moved = false;
+        for (const p of placed) if (Math.abs(c.x - p.x) < (c.w + p.w) / 2 + 4 && c.y < p.y + p.h + 4 && c.y + c.h > p.y - 4){ c.y = p.y + p.h + 6; moved = true; } }
+      placed.push(c); card(c.x, c.y, c.rows, c.w, c.h);
     }
   }
-
   // Last kill: your average DPS over the whole fight, and how close it came to the calculated DPS for that mob.
   function showKill(t){
     let kl = null; for (let i = kills.length - 1; i >= 0 && !kl; i--) if (kills[i].fightS >= 1 && kills[i].avg) kl = kills[i];
     const box = $('kill');
-    if (!kl || t - kl.at > 10000 || !kl.avg){ box.hidden=true; return; }
-    box.hidden=false;
+    if (!kl || t - kl.at > 10000 || !kl.avg){ box.style.display = 'none'; return; }
+    box.style.display = '';
     $('kt').textContent = tr('lastKill') + ' · ' + mobLabel(kl.rar, kl.mob ? {name: kl.mob} : null);
     $('kv').textContent = fmt(kl.avg) + ' DPS' + (kl.calc ? ' · ' + tr('ofCalc', Math.round(kl.avg / kl.calc * 100) + '%') : '') + ' · ' + kl.fightS.toFixed(1) + 's';
   }
@@ -595,8 +605,9 @@
   // ---- Main loop ----
   let reader = null, status = 'waiting', errMsg = '', lastFind = -1e9, lastEnt = -1e9;
   const hasAll = () => L.loadoutCount && L.talentLoaded;
-  let noPlayer = 0, lastLayout = -1e9, badLo = 0, badTal = 0;
-  const LAYOUT_KEYS = ['position','petal','player','size','health','mob','owner','posF64','posFlag','posX','posY','radiusIn','radiusOff','hpByte','mobSummon','mobType','mobRar','petType','petRar','ctlCount','ctlList','ctlRec'];
+  let camAddr = 0, lastCam = -1e9;
+  let noPlayer = 0, lastLayout = -1e9, badLo = 0, badTal = 0, lastPop = -1e9, badPop = 0, badMob = 0;
+  const LAYOUT_KEYS = ['position','petal','player','size','health','mob','owner','posF64','posFlag','posX','posY','radiusIn','radiusOff','posAddR','hpByte','mobSummon','mobType','mobRar','petType','petRar','ctlCount','ctlList','ctlRec','popPtr','popOff'];
   function fixLayout(){
     const keep = L, world = reader.w(L.worldPointer);
     for (const k in LAYOUTS){ L = {...keep, ...LAYOUTS[k]}; const s = reader.sample(); if (s && s.player){ layoutName = k; saved = false; return true; } }
@@ -608,9 +619,12 @@
   // so the search runs once per florr update instead of on every visit.
   const STORE = 'FlorrDpsCalLive.layout';
   let saved = false;
-  function loadSaved(){ try { const s = JSON.parse(localStorage.getItem(STORE) || 'null'); return s && s.v === 1 && s.build === window.versionHash && s.L ? s.L : null; } catch (e){ return null; } }
-  function saveLayout(){ try { localStorage.setItem(STORE, JSON.stringify({v: 1, build: window.versionHash, at: new Date().toISOString(), L})); saved = true; } catch (e){} }
-  function connect(t){
+  function loadSaved(){ try { const s = JSON.parse(localStorage.getItem(STORE) || 'null'); return s && s.v === 2 && s.build === window.versionHash && s.L ? s.L : null; } catch (e){ return null; } }
+  function saveLayout(){ try { localStorage.setItem(STORE, JSON.stringify({v: 2, build: window.versionHash, at: new Date().toISOString(), L})); saved = true; } catch (e){} }
+  function connect(t){ const ok = connect0(t);
+    if (ok && !L.popOff){ const k = POPUPS[String(window.versionHash || '').slice(0, 8)]; if (k) L = {...L, ...k}; }
+    return ok; }
+  function connect0(t){
     const asm = window.Module && window.Module.asm; if (!asm) return false;
     const mem = Object.values(asm).find(v => v instanceof WebAssembly.Memory); if (!mem) return false;
     const r = new Reader(mem);
@@ -633,8 +647,15 @@
   }
   // After an update, the loadout needs your petals out and the talents need the game to have sent them: keep looking until both are found.
   function adaptMore(snap, t){
+    // damage numbers: looked for while you are hitting something (the list only shows up while numbers are on screen), and dropped if it stops reading
+    if (snap && snap.player && !L.popOff && t - lastPop > 5000){ let fighting = false; for (const s of track.values()) if (t - s.recentAt < 1000 && s.recent.includes(snap.me)) fighting = true;
+      if (fighting){ lastPop = t; const o = Find.popups(reader.mem.buffer, reader.w(L.worldPointer), new Set(snap.mobs.map(m => m.id))); if (o){ L = {...L, ...o}; saved = false; } } }
+    if (snap && snap.player && L.popOff && !reader.popups()){ badPop = badPop || t; if (t - badPop > 5000){ L = {...L, popPtr: 0, popOff: 0}; saved = false; badPop = 0; } } else badPop = 0;
     if (!adapted) return;
     if (snap && snap.ents > 3 && !snap.player){ noPlayer = noPlayer || t; if (t - noPlayer > 1500 && t - lastLayout > 3000){ lastLayout = t; fixLayout(); } } else noPlayer = 0;
+    // objects with health that read as no mob while no mob reads at all (a wrong saved mob part): map again, keep it if mobs then read
+    if (snap && snap.player && !snap.mobs.length && snap.unread > 0){ badMob = badMob || t; if (t - badMob > 3000 && t - lastLayout > 3000){ lastLayout = t;
+      const keep = L, o = Find.layout(reader, reader.w(L.worldPointer)); if (o){ L = {...L, ...o}; const s = reader.sample(); if (s && s.player && s.mobs.length){ layoutName = 'mapped'; saved = false; badMob = 0; } else L = keep; } } } else badMob = 0;
     // mapped with no mob in view: map again until the mob part is known
     if (snap && snap.player && !L.mob && t - lastLayout > 3000){ lastLayout = t; const o = Find.layout(reader, reader.w(L.worldPointer)); if (o && o.mob){ L = {...L, ...o}; saved = false; } }
     // a saved loadout or talent address that stops reading sensibly while you play is searched for again
@@ -651,50 +672,33 @@
       const levelOk = pp ? lvl => { for (let k = 12; k < 64; k += 2) if (reader.d.getUint16(pp + k, true) === lvl) return true; return false; } : null;
       const a = levelOk && Find.talents(buf, levelOk); if (a) L = {...L, talentLoaded: a, level: a - 156, talentBits: a - 7120}; }
   }
-  let session=null,lastFrame=-Infinity;
-  function resetFight(){
-    track.clear();kills.length=0;talents=null;session=null;invalidate();
-  }
   function loop(){
     if (stopped) return;
     const t = performance.now(); let snap = null;
-
     try {
-      if (!reader && !connect(t)){ showingTarget=false;$('kill').hidden=true;setHud(status === 'waiting' ? '#888' : status === 'adapting' ? '#6fb6ff' : '#ff6b6b', '—', tr(status, errMsg)); draw(null, t); return requestAnimationFrame(loop); }
-      snap = reader.sample();
-      if(session!==null && (!snap?.player||session!==snap.me))resetFight();
-      if(snap?.player){session=snap.me; talents=reader.talents()||talents}
+      if (!reader && !connect(t)){ setHud(status === 'waiting' ? '#888' : status === 'adapting' ? '#6fb6ff' : '#ff6b6b', '—', tr(status, errMsg)); draw(null, t); return requestAnimationFrame(loop); }
+      snap = reader.sample(); talents = reader.talents() || talents;
       adaptMore(snap, t);
-      if (snap?.player){ update(snap, t); allRates(t);
-        if(t-lastFrame<16)return requestAnimationFrame(loop);
-        lastFrame=t;
-        let tgt = null; for (const s of track.values()) if (active(s,t) && (!tgt || s.lastHit > tgt.lastHit)) tgt = s;
+      if (snap && snap.players.length && !reader.camera() && t - lastCam > 2000){ lastCam = t; const cvs = document.getElementById('canvas'); if (cvs) camAddr = Find.camera(reader.mem.buffer, cvs.width, cvs.height, snap.player || snap.players[0]); }
+      if (snap){ update(snap, t); exact(t); allRates(t);
+        let tgt = null; for (const s of track.values()) if (s.lastHit && (!tgt || s.lastHit > tgt.lastHit)) tgt = s;
         // Dummies never lose health, so they never become the target: when one is close, use its rarity.
         let dum = null; if (!tgt && snap.player) for (const m of snap.mobs) if (m.type === 'dummy' && m.rar !== null){ const d = Math.hypot(m.x - snap.player.x, m.y - snap.player.y); if (d < 1000 && (!dum || d < dum.d)) dum = {d, rar: m.rar}; }
         const lo = reader.loadout(), mob = tgt && tgt.info ? tgt.info.name : 'Target Dummy', rar = tgt && tgt.m.rar !== null ? tgt.m.rar : dum ? dum.rar : 7;
-        showingTarget=!!tgt;
-        askEngine(tgt&&!tgt.info?null:lo, mob, rar);
-        if(tgt&&!tgt.info)setHud('#ffc861','—',mobLabel(tgt.m.rar,null,tgt.m.type));
-        else if (!engineReady) setHud('#6fb6ff', '…',tr(retries>=4?'calcErr':retries>1?'retry':'loading'));
+        askEngine(lo, mob, rar);
+        if (!snap.player) setHud('#888', '—', tr('noGame'));
+        else if (!engineReady) setHud('#6fb6ff', '…', tr('loading'));
         else if (!lo) setHud('#ffc861', '—', adapted && !L.loadoutCount ? tr('adapting') : tr('noLoadout'));
         else if (calc && calc.err) setHud('#ff6b6b', '—', tr('calcErr'));
         else if (calc) setHud('#6ff08c', fmt(calc.dps) + ' DPS', tr('vs', mobLabel(calc.reqRar, {name: calc.mob || 'Target Dummy'})) + (talents ? ' · ' + tr('lvl', talents.lvl) : '') +
           (calc.unknown && calc.unknown.length ? ' · ? ' + calc.unknown.join(', ') : ''));
-        else setHud('#6fb6ff','…',tr('loading'));
-        displayTarget(tgt,snap,t);showKill(t);
-      } else {showingTarget=false;$('kill').hidden=true;setHud('#888','—',tr('noGame'))}
-    } catch (e){ status = 'error'; errMsg = e.message; reader = null; resetFight(); snap=null;console.warn('FlorrDpsCal Live:', e); }
-    try {draw(snap,t)} catch(e){if(!stopped)console.warn('Label error:',e)} requestAnimationFrame(loop);
+      } else setHud('#888', '—', tr('noGame'));
+      showKill(t);
+    } catch (e){ status = 'error'; errMsg = e.message; reader = null; console.warn('FlorrDpsCal Live:', e); }
+    draw(snap, t); requestAnimationFrame(loop);
   }
-  let retries=0,listening=false;
-  function boot(){
-    if(stopped||engineReady)return;
-    if(engine){engine.remove();engine=null}
-    startEngine();
-    if(++retries<4)setTimeout(boot,6000);
-  }
-  const start = () => { document.body.append(cv, hud); boot(); requestAnimationFrame(loop); };
-  document.body ? start() : addEventListener('DOMContentLoaded', start,{once:true,signal:life.signal});
+  const start = () => { document.body.append(cv, hud); startEngine(); requestAnimationFrame(loop); };
+  document.body ? start() : addEventListener('DOMContentLoaded', start);
   window.__FLL_DEBUG = () => reader && reader.sample();   // for testing: returns what the overlay sees
   // for testing: run the address finder on the current game and compare with the known layout
   window.__FLL_FIND = () => { const mem = Object.values(window.Module.asm).find(v => v instanceof WebAssembly.Memory), buf = mem.buffer, t0 = performance.now();
@@ -705,10 +709,10 @@
   window.__FLL_MAP = () => { const o = reader && Find.layout(reader, reader.w(L.worldPointer)); return !o ? {failed: Find.why} : {found: o, same: Object.fromEntries(LAYOUT_KEYS.filter(k => k in o).map(k => [k, o[k] === L[k]]))}; };
   // for testing: the numbers behind each label (read-only summary)
   window.__FLL_STATE = () => { const t = performance.now(), snap = reader && reader.sample();
-    return {build: window.versionHash, status, adapted, layout: layoutName, saved, entity: Object.fromEntries(LAYOUT_KEYS.map(k => [k, L[k]])), lang: LANG, connected: !!reader, view: [innerWidth, innerHeight, devicePixelRatio],
+    return {build: window.versionHash, status, adapted, camera: reader && reader.camera(), damageNumbers: !!L.popOff && popLive, layout: layoutName, saved, entity: Object.fromEntries(LAYOUT_KEYS.map(k => [k, L[k]])), lang: LANG, connected: !!reader, view: [innerWidth, innerHeight, devicePixelRatio],
       player: snap && snap.player && {x: snap.player.x, y: snap.player.y, r: snap.player.r}, summons: snap && snap.summons,
       loadout: reader && reader.loadout(), talents, calc: calc && {dps: calc.dps, mob: calc.mob, unknown: calc.unknown, err: calc.err},
       mobs: snap ? [...track.values()].filter(s => s.lastHit && t - s.lastHit < 15000).map(s => { const st = stats(s, t, snap);
         return {type: s.m.type, name: s.info && s.info.name, rar: s.m.rar, x: s.m.x, y: s.m.y, r: s.m.r, hp: s.m.hp, startHp: s.startHp, maxHp: s.maxHp,
-          dps: st.dps, avg: st.avg, fightS: st.fightS, dead: !!s.deadAt, share: st.share, rank: st.rank, players: st.players, lootable: st.lootable, kill: st.kill, dist: st.dist}; }) : []}; };
+          dps: st.dps, avg: st.avg, exact: st.ex, dealt: st.dealt, fightS: st.fightS, dead: !!s.deadAt, share: st.share, rank: st.rank, players: st.players, lootable: st.lootable, kill: st.kill, dist: st.dist}; }) : []}; };
 })();
