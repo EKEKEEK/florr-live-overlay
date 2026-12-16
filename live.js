@@ -147,12 +147,17 @@
       const mobsE = out.mob ? has(out.mob) : [];
       out.player = Object.keys(meC).map(Number).filter(c => !mine.some(e => C.get(e)[c]) && !mobsE.some(e => C.get(e)[c])).sort((a, b) => has(a).length - has(b).length)[0];
       if (!out.player) return (Find.why = 'step 5', null);
-      // 6. position: the first number pair (32- or 64-bit) that looks like a map coordinate and puts every petal of yours 15–400 units from you
+      // 6. position: the first number pair (32- or 64-bit) that looks like a map coordinate and puts most petals of yours 15–400 units from you
+      // (not all: a petal that flies, like Lentil, can be far away). A pair whose second number is an object's size (the same as another
+      // field's double — a diameter — on you and every mob) is skipped (an equal field is not enough: standing still, the game keeps an equal copy of y): on dac4fe1c the pair after x/y is y and the diameter, which also passes the petal test.
+      const sizeLike = (c, o) => { const objs = [me, ...mobsE].filter(e => C.get(e)[c]);
+        for (let o2 = 12; o2 < 128; o2 += 4){ if (o2 === o + 4) continue; if (objs.every(e => { const p = C.get(e)[c], v = f32(p + o + 4), w = f32(p + o2); return v > 0 && w > 0 && Math.abs(v - 2 * w) < .01; })) return true; }
+        return false; };
       const xy = (e, c, o, wide) => { const p = C.get(e)[c]; const x = wide ? f64(p + o) : f32(p + o), y = wide ? f64(p + o + 8) : f32(p + o + 4); return Number.isFinite(x) && Number.isFinite(y) && Math.abs(x) < 1e6 && Math.abs(y) < 1e6 && (x || y) ? [x, y] : null; };
       for (const c of shared){ if (out.position) break;
         for (let o = 4; o < 700 && !out.position; o += 4) for (const wide of [false, true]){ const m = xy(me, c, o, wide); if (!m || !m[0] || !m[1] || Math.abs(m[0]) + Math.abs(m[1]) < 500) continue;   // map coordinates, not small offsets
-          if (mine.every(e => { const q = xy(e, c, o, wide); return q && Math.hypot(q[0] - m[0], q[1] - m[1]) >= 15 && Math.hypot(q[0] - m[0], q[1] - m[1]) <= 400; }) &&
-              mobsE.every(e => !C.get(e)[c] || xy(e, c, o, wide))){ Object.assign(out, {position: c, posF64: wide ? 1 : 0, posFlag: -1, posX: o, posY: o + (wide ? 8 : 4)}); break; } } }
+          const near = mine.filter(e => { const q = xy(e, c, o, wide); return q && Math.hypot(q[0] - m[0], q[1] - m[1]) >= 15 && Math.hypot(q[0] - m[0], q[1] - m[1]) <= 400; }).length;
+          if (near >= Math.max(1, mine.length * .7) && mobsE.every(e => !C.get(e)[c] || xy(e, c, o, wide)) && (wide || !sizeLike(c, o))){ Object.assign(out, {position: c, posF64: wide ? 1 : 0, posFlag: -1, posX: o, posY: o + (wide ? 8 : 4)}); break; } } }
       if (!out.position) return (Find.why = 'step 6', null);
       // 7. radius: a 32-bit number in the position part that reads 15–80 for you and 3–5000 for every mob (else a default is used)
       for (let o = 4; o < out.posX; o += 4){ const v = f32(C.get(me)[out.position] + o); if (!(v >= 15 && v <= 80)) continue;
@@ -274,21 +279,36 @@
         if (ok) for (const k of need) if (!have[k]){ ok = false; break; }
         if (ok) cand.push(a * 4); }
       return cand.length === 1 ? cand[0] : 0; },
-    // talents: a 'received' flag (1), the level 156 bytes before it and the owned-talent bits 7120 bytes before it. Owned tiers of a talent are
-    // consecutive, cost no more than the level's points and leave at most a tenth of them unspent; of those, the one with the most points spent is yours
-    // (stray matches own one or two cheap talents). Talents aren't found for someone keeping lots of points unspent; the calculator then uses none.
-    // levelOk(lvl), when given, must accept the level: your flower carries your level, so a leftover copy of someone else's talents is skipped.
+    // talents: your current talents are 14 bytes of bits (bit = talent id) with your level stored a little after them (within 8 KB).
+    // The distance between the two changes between game versions (6964 bytes until December 2026, 7092 since talent presets), so it is not fixed here.
+    // Owned tiers of a talent are consecutive from its first tier, cost no more than the level's points and leave at most a tenth unspent.
+    // The game keeps copies (presets, screens): copies have no level next to them, and of several fits the most points spent wins, then the lowest address.
+    // levelOk(lvl) must accept the level: your flower carries your level, so a leftover copy of someone else's talents is skipped.
     talents(buf, levelOk){
-      const {u8, u32, LIM, at, str} = this.view(buf); if (!L.talentMeta) return 0;
-      const names = [], cost = []; for (let i = 0; i < L.talentCount; i++){ names.push(str(at(L.talentMeta + i * L.talentStride)) || ''); cost.push(at(L.talentMeta + i * L.talentStride + 16)); }
-      const tp = l => l + 9 * Math.floor(l / 10) + Math.floor((l + 5) / 10) - 1; let best = 0, most = 0, tie = false;
-      for (let a = 7200; a < LIM; a += 4){ if (u32[a >>> 2] !== 1) continue; const lvl = u32[(a - 156) >>> 2]; if (lvl < 1 || lvl > 1000 || (levelOk && !levelOk(lvl))) continue;
-        const b = a - 7120; if (u8[b] & 1 || u8[b + 14] || u8[b + 15]) continue; let spent = 0, ok = true; const fam = {};
-        for (let i = 1; i < 112 && ok; i++) if ((u8[b + (i >> 3)] >> (i & 7)) & 1){ if (i >= L.talentCount) ok = false; else { spent += cost[i]; const m = /^(.*?)(\d+)$/.exec(names[i]); if (m) (fam[m[1]] = fam[m[1]] || []).push(+m[2]); } }
-        if (!ok || !spent || spent > tp(lvl) || tp(lvl) - spent > Math.max(5, tp(lvl) / 10) || !Object.values(fam).every(v => Math.max(...v) - Math.min(...v) === v.length - 1)) continue;
-        if (spent > most){ best = a; most = spent; tie = false; } else if (spent === most && u32[(best - 156) >>> 2] !== lvl) tie = true; }
-      return tie ? 0 : best; }
+      const {u8, u32, LIM, at, str} = this.view(buf); if (!L.talentMeta || !levelOk) return null;
+      const rule = talentRule(i => str(at(L.talentMeta + i * L.talentStride)) || '', i => at(L.talentMeta + i * L.talentStride + 16), L.talentCount);
+      // points per byte value for each of the 14 bytes, so most places are ruled out with 14 lookups
+      const ct = []; for (let k = 0; k < 14; k++){ const t = new Float64Array(256); for (let v = 1; v < 256; v++){ let s = 0;
+        for (let j = 0; j < 8; j++) if ((v >> j) & 1){ const i = k * 8 + j; s += i === 0 || i >= L.talentCount ? 1e9 : rule.cost[i]; } t[v] = s; } ct.push(t); }
+      // your current talents are in the game's fixed data, which ends a little after the world pointer
+      const top = rule.tp(1000), end = Math.min(LIM - 8200, L.worldPointer ? L.worldPointer + (1 << 20) : LIM); let best = null;
+      for (let b = 4; b < end; b += 4){ let sp = 0; for (let k = 0; k < 14 && sp <= top; k++) sp += ct[k][u8[b + k]]; if (!sp || sp > top || rule.check(u8, b, 1000) === null) continue;
+        for (let a = (b >>> 2) + 1; a <= (b + 8192) >>> 2; a++){ const lvl = u32[a]; if (lvl < 1 || lvl > 1000 || sp > rule.tp(lvl) || sp < rule.low(lvl) || !levelOk(lvl)) continue;
+          if (!best || sp > best.spent) best = {bits: b, level: a * 4, spent: sp}; break; } }
+      return best; }
   };
+
+  // what a talent set can look like: returns the points spent, or null when the bits can't be a real set
+  function talentRule(name, cost, count){
+    const nm = [], cs = [], fam = [], first = {};
+    for (let i = 0; i < count; i++){ nm.push(name(i)); cs.push(cost(i)); const m = /^(.*?)(\d+)$/.exec(nm[i]); fam.push(m ? [m[1], +m[2]] : null); if (m) first[m[1]] = Math.min(first[m[1]] ?? 99, +m[2]); }
+    const tp = l => l + 9 * Math.floor(l / 10) + Math.floor((l + 5) / 10) - 1;
+    return {names: nm, cost: cs, tp, low: l => tp(l) - Math.max(5, tp(l) / 10),
+      check(u8, b, lvl){ if (u8[b] & 1) return null; let spent = 0; const F = {};
+        for (let i = 1; i < 112; i++) if ((u8[b + (i >> 3)] >> (i & 7)) & 1){ if (i >= count) return null; spent += cs[i]; if (spent > tp(lvl)) return null; const x = fam[i]; if (x) (F[x[0]] = F[x[0]] || []).push(x[1]); }
+        for (const k in F){ const v = F[k]; if (Math.min(...v) !== first[k] || Math.max(...v) - Math.min(...v) !== v.length - 1) return null; }
+        return spent; }};
+  }
 
   // ---- Reader: read-only views over WebAssembly memory ----
   class Reader {
@@ -324,8 +344,11 @@
     // Your level and talents, read from the game. Returns null until the game has received them.
     talents(){
       if (this.mem.buffer !== this.buf) this.refresh();
-      if (!L.talentLoaded || this.d.getUint8(L.talentLoaded) !== 1 || this.str(this.w(L.talentMeta)) !== 'none') return null;
+      if (!L.talentBits || !L.level || this.str(this.w(L.talentMeta)) !== 'none') return null;
+      if (L.talentLoaded !== L.talentBits && this.d.getUint8(L.talentLoaded) !== 1) return null;   // older game versions: a 'received' flag
       const lvl = this.w(L.level); if (lvl < 1 || lvl > 1000) return null;
+      if (!this.rule || this.rule.meta !== L.talentMeta){ this.rule = talentRule(i => this.str(this.w(L.talentMeta + i * L.talentStride)) || '', i => this.w(L.talentMeta + i * L.talentStride + 16), L.talentCount); this.rule.meta = L.talentMeta; }
+      if (this.rule.check(new Uint8Array(this.mem.buffer), L.talentBits, lvl) === null) return null;
       const tal = {}, owned = [];
       for (let i = 1; i < L.talentCount; i++){
         if (!((this.d.getUint8(L.talentBits + (i >> 3)) >> (i & 7)) & 1)) continue;
@@ -608,7 +631,7 @@
     return r==null?n:LANG==='zh'?rarName(r)+n:LANG==='en'?rarName(r)+' '+n:n+' ('+rarName(r)+')';
   };
   const active=(s,t)=>s.lastHit&&t-s.lastHit<=6000&&!s.deadAt&&t-s.t<=300;
-  const shown=(s,t)=>s.lastHit&&!s.deadAt&&t-s.t<=300&&(s.m.type!=='dummy'||t-s.lastHit<=6000);
+  const shown=(s,t)=>s.lastHit&&!s.deadAt&&t-s.t<=120&&(s.m.type!=='dummy'||t-s.lastHit<=6000);
   const lootText=st=>st.lootable?tr(st.freeloot&&st.players>1?'freeloot':'lootable'):!st.enough?(st.need!=null?tr('need',fmt(st.need))+(Number.isFinite(st.toLoot)?'  ·  '+ft(st.toLoot):''):tr('lootIn',ft(st.toLoot))):!st.inTop?tr('notTop',st.n):tr('tooFar');
   function displayTarget(tgt,snap,t){
     if(!tgt||!snap.player)return;
@@ -640,14 +663,15 @@
   function draw(snap,t){
     const W=innerWidth,H=innerHeight,dpr=Math.min(devicePixelRatio||1,2);
     if(!snap?.player||prefs.mode===2||!W||!H){if(dirty){ctx.resetTransform();ctx.clearRect(0,0,cv.width,cv.height)}dirty=false;return}
-    if(!dirty && ![...track.values()].some(s=>shown(s,t)||s.deadAt&&s.lastHit&&t-s.deadAt<1200))return;
+    // a mob's card goes the moment it dies (the kill shows in the panel's Last kill line)
+    if(!dirty && ![...track.values()].some(s=>shown(s,t)))return;
     const width=Math.round(W*dpr),height=Math.round(H*dpr);
     if(cv.width!==width||cv.height!==height){cv.width=width;cv.height=height}
     ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,W,H);dirty=true;
     // the game's own view centre and width in world units when it can be read (the zoom changes as you play), else your flower and the 11 Dec scale
     const cam=reader&&reader.camera(),k=cam?W/cam.vw:Math.max(W/1920,H/1080),vx=cam?cam.x:snap.player.x,vy=cam?cam.y:snap.player.y,risk=panel.getBoundingClientRect();
     const placed=[{x:risk.left,y:risk.top,w:risk.width,h:risk.height}];
-    const list=[...track.values()].filter(s=>shown(s,t)||s.deadAt&&s.lastHit&&t-s.deadAt<1200)
+    const list=[...track.values()].filter(s=>shown(s,t))
       .sort((a,b)=>Number(!!a.deadAt)-Number(!!b.deadAt)||b.lastHit-a.lastHit);
     if(!list.length){dirty=false;return}
     for(const s of list){
@@ -693,7 +717,7 @@
   let reader = null, status = 'waiting', errMsg = '', lastFind = -1e9, lastEnt = -1e9;
   const hasAll = () => L.loadoutCount && L.talentLoaded;
   let camAddr = 0, lastCam = -1e9;
-  let noPlayer = 0, lastLayout = -1e9, badLo = 0, badTal = 0, lastPop = -1e9, badPop = 0, badMob = 0;
+  let noPlayer = 0, lastLayout = -1e9, badLo = 0, badTal = 0, lastPop = -1e9, badPop = 0, badMob = 0, lastTal = -1e9, noCam = 0;
   const LAYOUT_KEYS = ['position','petal','player','size','health','mob','owner','posF64','posFlag','posX','posY','radiusIn','radiusOff','posAddR','hpByte','mobSummon','mobType','mobRar','petType','petRar','ctlCount','ctlList','ctlRec','popPtr','popOff'];
   function fixLayout(){
     const keep = L, world = reader.w(L.worldPointer);
@@ -706,8 +730,8 @@
   // so the search runs once per florr update instead of on every visit.
   const STORE = 'FlorrDpsCalLive.layout';
   let saved = false;
-  function loadSaved(){ try { const s = JSON.parse(localStorage.getItem(STORE) || 'null'); return s && s.v === 2 && s.build === window.versionHash && s.L ? s.L : null; } catch (e){ return null; } }
-  function saveLayout(){ try { localStorage.setItem(STORE, JSON.stringify({v: 2, build: window.versionHash, at: new Date().toISOString(), L})); saved = true; } catch (e){} }
+  function loadSaved(){ try { const s = JSON.parse(localStorage.getItem(STORE) || 'null'); return s && s.v === 3 && s.build === window.versionHash && s.L ? s.L : null; } catch (e){ return null; } }
+  function saveLayout(){ try { localStorage.setItem(STORE, JSON.stringify({v: 3, build: window.versionHash, at: new Date().toISOString(), L})); saved = true; } catch (e){} }
   function connect(t){ const ok = connect0(t);
     if (ok && !L.popOff){ const k = POPUPS[String(window.versionHash || '').slice(0, 8)]; if (k) L = {...L, ...k}; }
     return ok; }
@@ -740,6 +764,11 @@
     if (snap && snap.player && L.popOff && !reader.popups()){ badPop = badPop || t; if (t - badPop > 5000){ L = {...L, popPtr: 0, popOff: 0}; saved = false; badPop = 0; } } else badPop = 0;
     if (!adapted) return;
     if (snap && snap.ents > 3 && !snap.player){ noPlayer = noPlayer || t; if (t - noPlayer > 1500 && t - lastLayout > 3000){ lastLayout = t; fixLayout(); } } else noPlayer = 0;
+    // the game's camera can't be found around you for 10 s: your position is probably read wrong, so map again (kept only if the camera then shows up)
+    if (snap && snap.player && !reader.camera()){ noCam = noCam || t; if (t - noCam > 10000 && t - lastLayout > 10000){ lastLayout = t; noCam = 0;
+      const keep = L, o = Find.layout(reader, reader.w(L.worldPointer)); if (o && (o.position !== L.position || o.posX !== L.posX || o.posAddR !== L.posAddR)){ L = {...L, ...o};
+        const s = reader.sample(), cvs = document.getElementById('canvas'), cam = s && s.player && cvs && Find.camera(reader.mem.buffer, cvs.width, cvs.height, s.player);
+        if (cam){ camAddr = cam; layoutName = 'mapped'; saved = false; } else L = keep; } } } else noCam = 0;
     // objects with health that read as no mob while no mob reads at all (a wrong saved mob part): map again, keep it if mobs then read
     if (snap && snap.player && !snap.mobs.length && snap.unread > 0){ badMob = badMob || t; if (t - badMob > 3000 && t - lastLayout > 3000){ lastLayout = t;
       const keep = L, o = Find.layout(reader, reader.w(L.worldPointer)); if (o){ L = {...L, ...o}; const s = reader.sample(); if (s && s.player && s.mobs.length){ layoutName = 'mapped'; saved = false; badMob = 0; } else L = keep; } } } else badMob = 0;
@@ -747,17 +776,18 @@
     if (snap && snap.player && !L.mob && t - lastLayout > 3000){ lastLayout = t; const o = Find.layout(reader, reader.w(L.worldPointer)); if (o && o.mob){ L = {...L, ...o}; saved = false; } }
     // a saved loadout or talent address that stops reading sensibly while you play is searched for again
     if (snap && snap.player && L.loadoutCount && !reader.loadout()){ badLo = badLo || t; if (t - badLo > 5000){ L = {...L, loadoutCount: 0, loadoutSlots: 0}; saved = false; badLo = 0; } } else badLo = 0;
-    if (snap && snap.player && L.talentLoaded && !reader.talents()){ badTal = badTal || t; if (t - badTal > 15000){ L = {...L, talentLoaded: 0, level: 0, talentBits: 0}; saved = false; badTal = 0; } } else badTal = 0;
-    if (!saved && hasAll() && L.mob && snap && snap.player && reader.talents()) saveLayout();
+    if (snap && snap.player && L.talentLoaded && !reader.talents()){ badTal = badTal || t; if (t - badTal > 5000){ L = {...L, talentLoaded: 0, level: 0, talentBits: 0}; saved = false; badTal = 0; } } else badTal = 0;
+    // saved only once the game's camera is found around you too, so a wrong position map is never kept
+    if (!saved && hasAll() && L.mob && snap && snap.player && reader.talents() && reader.camera()) saveLayout();
     if (hasAll() || t - lastFind < 3000) return; lastFind = t;
     const buf = reader.mem.buffer;
     if (!L.loadoutCount && snap && snap.player){ const kinds = snap.petals.filter(p => p.owner === snap.me).map(p => p.kind), a = Find.loadout(buf, kinds); if (a) L = {...L, loadoutCount: a, loadoutSlots: a + 120}; }
     // some builds fill in the talent table only once you're logged in and in a game, so keep looking for it too
     if (!L.talentMeta){ const o = Find.tables(buf); if (o.talentMeta) L = {...L, talentMeta: o.talentMeta, talentStride: o.talentStride, talentCount: o.talentCount}; }
     // your level is on your flower's player part (a 16-bit number near its start): only talents for that level can be yours
-    if (!L.talentLoaded && L.talentMeta && snap && snap.player){ const pp = reader.comp(snap.player.addr, L.player, 64);
+    if (!L.talentLoaded && L.talentMeta && snap && snap.player && t - lastTal > 15000){ lastTal = t; const pp = reader.comp(snap.player.addr, L.player, 64);
       const levelOk = pp ? lvl => { for (let k = 12; k < 64; k += 2) if (reader.d.getUint16(pp + k, true) === lvl) return true; return false; } : null;
-      const a = levelOk && Find.talents(buf, levelOk); if (a) L = {...L, talentLoaded: a, level: a - 156, talentBits: a - 7120}; }
+      const a = levelOk && Find.talents(buf, levelOk); if (a) L = {...L, talentLoaded: a.bits, level: a.level, talentBits: a.bits}; }
   }
   let session=null,lastFrame=-Infinity;
   function resetFight(){
@@ -809,7 +839,7 @@
   // for testing: run the address finder on the current game and compare with the known layout
   window.__FLL_FIND = () => { const mem = Object.values(window.Module.asm).find(v => v instanceof WebAssembly.Memory), buf = mem.buffer, t0 = performance.now();
     const o = Find.tables(buf), keep = L; L = {...L, ...o}; const s = reader && reader.sample();
-    const res = {...o, worldPointer: Find.world(buf), loadoutCount: Find.loadout(buf, s ? s.petals.filter(p => p.owner === s.me).map(p => p.kind) : []), talentLoaded: Find.talents(buf, s && s.player ? (pp => lvl => { for (let k = 12; k < 64; k += 2) if (reader.d.getUint16(pp + k, true) === lvl) return true; return false; })(reader.comp(s.player.addr, L.player, 64)) : null)};
+    const res = {...o, worldPointer: Find.world(buf), loadoutCount: Find.loadout(buf, s ? s.petals.filter(p => p.owner === s.me).map(p => p.kind) : []), talents: Find.talents(buf, s && s.player ? (pp => lvl => { for (let k = 12; k < 64; k += 2) if (reader.d.getUint16(pp + k, true) === lvl) return true; return false; })(reader.comp(s.player.addr, L.player, 64)) : null)};
     L = keep; res.ms = Math.round(performance.now() - t0); res.matches = Object.fromEntries(Object.keys(res).filter(k => k in KNOWN).map(k => [k, res[k] === KNOWN[k]])); return res; };
   // for testing: map the entity layout from scratch and compare with the one in use
   window.__FLL_MAP = () => { const o = reader && Find.layout(reader, reader.w(L.worldPointer)); return !o ? {failed: Find.why} : {found: o, same: Object.fromEntries(LAYOUT_KEYS.filter(k => k in o).map(k => [k, o[k] === L[k]]))}; };

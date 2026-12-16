@@ -1,6 +1,6 @@
 # Privacy policy for FlorrDpsCal Live
 
-Last updated 13 December 2026 (version 0.5.2)
+Last updated 16 December 2026 (version 0.5.3)
 
 FlorrDpsCal Live runs only on https://florr.io/. It does not collect, store, sell or transmit personal data.
 
